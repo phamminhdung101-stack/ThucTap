@@ -1,0 +1,23 @@
+==========================================================
+  HOUSE PRICE AI — BÁO CÁO HUẤN LUYỆN
+==========================================================
+Thời gian             : 2026-11-23 21:58:23
+Phạm vi dữ liệu       : Toàn quốc (52 Tỉnh / Thành phố)
+Thuật toán            : gradient_boosting
+Chế độ                : Giá bán
+Phương pháp chia      : time (test 20%)
+Dữ liệu gốc           : 19,779 bản ghi
+Dữ liệu sau làm sạch  : 6,264 bản ghi
+Tập train             : 5,011 mẫu
+Tập test              : 1,253 mẫu
+Số phường/xã          : 1,070
+----------------------------------------------------------
+R² giá log            : 0.6449
+R² giá thực           : 0.3687
+Điểm R² log quy đổi   : 64.5% (không phải accuracy phân loại)
+MAE                   : 2424.1 triệu VNĐ
+RMSE                  : 8666.9 triệu VNĐ
+R² residual trên train: 0.6960
+Baseline slope        : -0.2500
+Baseline intercept    : 20.1779
+==========================================================
