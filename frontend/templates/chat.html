@@ -515,7 +515,7 @@
           <div class="chat-header-title" id="currentSessionTitle">Trợ lý AI Tư vấn Bất động sản</div>
           <div class="chat-header-sub">
             <span class="status-dot"></span>
-            <span>Online • LLM & Gradient Boosting v2.4</span>
+            <span>{% if openai_configured %}OpenAI LLM{% else %}AI Nội bộ (chưa cấu hình OPENAI_API_KEY){% endif %} • {{ active_model_info.algorithm_display }}</span>
           </div>
         </div>
       </div>
@@ -563,8 +563,13 @@
           {% endif %}
         </div>
         <div class="msg-bubble-content">
-          <div class="msg-bubble">
-            {{ m.message | replace('\n', '<br>') | safe }}
+          <div class="msg-bubble" {% if m.role == 'assistant' %}data-markdown="1"{% endif %}>
+            {% if m.role == 'assistant' %}
+              <div class="md-raw" style="display:none;">{{ m.message }}</div>
+              <div class="md-rendered">{{ m.message }}</div>
+            {% else %}
+              {{ m.message }}
+            {% endif %}
 
             <!-- Render Metadata Cards nếu có -->
             {% if m.metadata and m.metadata.get('houses') %}
@@ -613,11 +618,11 @@
 
     <!-- PROMPT SUGGESTION CHIPS -->
     <div class="chat-suggestions-wrap" id="suggestionsWrap">
-      <div class="suggestion-chip" onclick="fillPrompt('Nhà ở Vũng Tàu 100m2 giá khoảng bao nhiêu?')">
-        <span>🌊</span> Định giá Vũng Tàu 100m²
-      </div>
       <div class="suggestion-chip" onclick="fillPrompt('Nhà 70m2 tại Quận 12, TP.HCM giá 4 tỷ có hợp lý không?')">
         <span>🎯</span> Định giá 70m² Q.12 giá 4 tỷ
+      </div>
+      <div class="suggestion-chip" onclick="fillPrompt('Nhà 80m2 tại Phường Bến Nghé, Quận 1, TP.HCM giá khoảng bao nhiêu?')">
+        <span>🏙️</span> Định giá 80m² Quận 1
       </div>
       <div class="suggestion-chip" onclick="fillPrompt('Tìm nhà dưới 3 tỷ tại TP.HCM, diện tích trên 50m2 có 2 phòng ngủ')">
         <span>🔍</span> Tìm nhà dưới 3 tỷ có 2PN
@@ -650,6 +655,14 @@ let currentSessionId = {{ active_session_id }};
 let isProcessing = false;
 
 document.addEventListener('DOMContentLoaded', () => {
+  // Render Markdown safely for persisted assistant messages
+  document.querySelectorAll('.msg-bubble[data-markdown="1"]').forEach(el => {
+    const raw = el.querySelector('.md-raw');
+    const rendered = el.querySelector('.md-rendered');
+    if (raw && rendered) {
+      rendered.innerHTML = renderMarkdownToHtml(raw.textContent || '');
+    }
+  });
   scrollToBottom();
   document.getElementById('chatInput').focus();
 });
@@ -731,14 +744,19 @@ function sendMessage() {
   typing.style.display = 'flex';
   scrollToBottom();
 
-  // 3. Gửi API
+  // 3. Gửi API kèm timeout 30s tránh treo giao diện
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+
   fetch(`/api/chat/sessions/${currentSessionId}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message: text })
+    body: JSON.stringify({ message: text }),
+    signal: controller.signal
   })
   .then(r => r.json())
   .then(data => {
+    clearTimeout(timeoutId);
     typing.style.display = 'none';
     isProcessing = false;
     document.getElementById('btnSend').disabled = false;
@@ -752,16 +770,21 @@ function sendMessage() {
     }
   })
   .catch(err => {
+    clearTimeout(timeoutId);
     typing.style.display = 'none';
     isProcessing = false;
     document.getElementById('btnSend').disabled = false;
-    appendAssistantMessage(`⚠️ **Không thể kết nối:** Vui lòng kiểm tra kết nối mạng và thử lại.`);
+    const msg = (err && err.name === 'AbortError')
+      ? '⚠️ **Quá thời gian chờ (Timeout):** Máy chủ phản hồi quá lâu. Vui lòng thử lại.'
+      : '⚠️ **Không thể kết nối:** Vui lòng kiểm tra kết nối mạng và thử lại.';
+    appendAssistantMessage(msg);
     scrollToBottom();
   });
 }
 
 function appendUserMessage(text) {
   const stream = document.getElementById('messagesStream');
+  const typing = document.getElementById('typingIndicator');
   const row = document.createElement('div');
   row.className = 'chat-msg-row user-row';
   row.innerHTML = `
@@ -771,11 +794,12 @@ function appendUserMessage(text) {
       <div class="msg-meta-bar">Vừa xong</div>
     </div>
   `;
-  stream.appendChild(row);
+  stream.insertBefore(row, typing);
 }
 
 function appendAssistantMessage(markdownText, metadata, msgId) {
   const stream = document.getElementById('messagesStream');
+  const typing = document.getElementById('typingIndicator');
   const row = document.createElement('div');
   row.className = 'chat-msg-row assistant-row';
 
@@ -822,7 +846,7 @@ function appendAssistantMessage(markdownText, metadata, msgId) {
       </div>
     </div>
   `;
-  stream.appendChild(row);
+  stream.insertBefore(row, typing);
 }
 
 function renderMarkdownToHtml(md) {

@@ -9,7 +9,7 @@
   <div class="predict-form-col">
     <div style="margin-bottom:24px;">
       <div style="display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:var(--radius-full);background:rgba(59,130,246,0.15);color:var(--accent-cyan);font-size:12px;font-weight:700;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.8px;">
-        <i class="ph-fill ph-magic-wand"></i> Intelligent Input Form
+        <i class="ph-fill ph-magic-wand"></i> {{ active_model_info.algorithm_display }}
       </div>
       <h2 style="font-size:24px;font-weight:800;color:#fff;letter-spacing:-0.5px;">Thông tin đặc tính bất động sản</h2>
       <p style="font-size:14px;color:var(--text-muted);">Điền thông số kỹ thuật và vị trí để mô hình AI phân tích định giá chính xác</p>
@@ -20,13 +20,15 @@
       <div class="card" style="margin-bottom:24px;">
         <div class="card-header">
           <h3><i class="ph-fill ph-map-pin"></i> 1. Vị trí bất động sản</h3>
-          <span style="font-size:12px;color:var(--accent-cyan);font-weight:600;">Toàn quốc (52 Tỉnh thành)</span>
+          <span style="font-size:12px;color:var(--accent-cyan);font-weight:600;">
+            {{ cities|length }} Tỉnh/TP &bull; {{ districts_count }} Quận/Huyện &bull; {{ wards_count }} Phường/Xã
+          </span>
         </div>
 
         {% if not cities %}
         <div style="background:rgba(245,158,11,0.15);color:var(--accent-amber);border:1px solid rgba(245,158,11,0.3);padding:14px 18px;border-radius:var(--radius);margin-bottom:20px;font-size:13.5px;line-height:1.6;">
-          <i class="ph-fill ph-warning"></i> <strong>Chưa có danh mục địa điểm hợp lệ từ mô hình.</strong><br/>
-          Vui lòng liên hệ Quản trị viên huấn luyện lại mô hình trong phần Quản trị.
+          <i class="ph-fill ph-warning"></i> <strong>Chưa có danh mục địa điểm hợp lệ từ dữ liệu.</strong><br/>
+          Vui lòng liên hệ Quản trị viên kiểm tra dataset và huấn luyện lại mô hình.
         </div>
         {% endif %}
 
@@ -36,27 +38,37 @@
             <select name="city" id="citySelect" required {% if not cities %}disabled{% endif %}>
               <option value="">-- Chọn Tỉnh / Thành phố --</option>
               {% for c in (cities or []) %}
-              <option value="{{ c }}" {% if form_data.get('city') == c %}selected{% endif %}>{{ c }}</option>
+              <option value="{{ c }}" {% if form_data.get('city') == c or (not form_data.get('city') and cities|length == 1) %}selected{% endif %}>{{ c }}</option>
               {% endfor %}
             </select>
           </div>
 
           <div class="form-group">
-            <label>Phường / Xã <span class="req">*</span></label>
-            <select name="ward" id="wardSelect" required data-selected="{{ form_data.get('ward', '') }}" {% if not cities %}disabled{% endif %}>
-              <option value="">-- Chọn Phường / Xã --</option>
+            <label>Quận / Huyện <span class="req">*</span></label>
+            <select name="district" id="districtSelect" required data-selected="{{ form_data.get('district', '') }}" {% if not cities %}disabled{% endif %}>
+              <option value="">-- Chọn Quận / Huyện --</option>
             </select>
           </div>
         </div>
 
-        <div class="form-group" style="margin-bottom:0;">
-          <label>
-            Đường / Phố
-            <span class="field-hint">(Hệ thống tự động kích hoạt hệ số nhân mặt tiền đường chính)</span>
-          </label>
-          <div class="input-wrap">
-            <i class="ph ph-signpost input-icon-left"></i>
-            <input type="text" name="street" value="{{ form_data.get('street','') }}" placeholder="Ví dụ: Nguyễn Huệ, Đồng Khởi, Nguyễn Văn Linh..."/>
+        <div class="form-row" style="margin-bottom:0;">
+          <div class="form-group">
+            <label>Phường / Xã <span class="req">*</span></label>
+            <select name="ward" id="wardSelect" required data-selected="{{ form_data.get('ward', '') }}" disabled>
+              <option value="">-- Chọn Quận / Huyện trước --</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label>
+              Đường / Phố
+              <span class="field-hint">(Tùy chọn — gợi ý từ dataset)</span>
+            </label>
+            <div class="input-wrap">
+              <i class="ph ph-signpost input-icon-left"></i>
+              <input type="text" name="street" id="streetInput" list="streetSuggestions" value="{{ form_data.get('street','') }}" placeholder="Chọn hoặc nhập tên đường..." autocomplete="off"/>
+              <datalist id="streetSuggestions"></datalist>
+            </div>
           </div>
         </div>
       </div>
@@ -73,7 +85,7 @@
             <label>Diện tích sử dụng (m²) <span class="req">*</span></label>
             <div class="input-wrap">
               <i class="ph ph-ruler input-icon-left"></i>
-              <input type="number" name="area" value="{{ form_data.get('area','') }}" placeholder="Ví dụ: 85" min="10" max="10000" step="0.1" required/>
+              <input type="number" name="area" value="{{ form_data.get('area','') }}" placeholder="Ví dụ: 85" min="10" max="2000" step="0.1" required/>
             </div>
           </div>
 
@@ -81,12 +93,12 @@
             <label>Số tầng công trình <span class="field-hint">(Mặc định 1 tầng)</span></label>
             <div class="input-wrap">
               <i class="ph ph-stack input-icon-left"></i>
-              <input type="number" name="floors" value="{{ form_data.get('floors','') }}" placeholder="Ví dụ: 3" min="1" max="50"/>
+              <input type="number" name="floors" value="{{ form_data.get('floors','') }}" placeholder="Ví dụ: 3" min="1" max="30"/>
             </div>
           </div>
         </div>
 
-        <div class="form-row" style="margin-bottom:0;">
+        <div class="form-row">
           <div class="form-group">
             <label>Số phòng ngủ <span class="req">*</span></label>
             <div class="input-wrap">
@@ -103,6 +115,24 @@
             </div>
           </div>
         </div>
+
+        <div class="form-row" style="margin-bottom:0;">
+          <div class="form-group">
+            <label>Mặt tiền (m) <span class="field-hint">(Tùy chọn)</span></label>
+            <div class="input-wrap">
+              <i class="ph ph-arrows-horizontal input-icon-left"></i>
+              <input type="number" name="frontage" value="{{ form_data.get('frontage','') }}" placeholder="Ví dụ: 4.5" min="1" max="50" step="0.1"/>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Độ rộng đường trước nhà (m) <span class="field-hint">(Tùy chọn)</span></label>
+            <div class="input-wrap">
+              <i class="ph ph-road-horizon input-icon-left"></i>
+              <input type="number" name="road_width" value="{{ form_data.get('road_width','') }}" placeholder="Ví dụ: 6" min="0.5" max="60" step="0.1"/>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- SECTION 3: LOẠI HÌNH BẤT ĐỘNG SẢN -->
@@ -115,36 +145,23 @@
           {% set ht = form_data.get('house_type','') %}
           <label class="type-opt">
             <input type="radio" name="house_type" value="nha_pho" {% if ht=='nha_pho' or not ht %}checked{% endif %}/>
-            <span>
-              <i class="ph-bold ph-storefront"></i>
-              Nhà phố
-            </span>
+            <span><i class="ph-bold ph-storefront"></i> Nhà phố</span>
           </label>
           <label class="type-opt">
             <input type="radio" name="house_type" value="biet_thu" {% if ht=='biet_thu' %}checked{% endif %}/>
-            <span>
-              <i class="ph-bold ph-house"></i>
-              Biệt thự
-            </span>
+            <span><i class="ph-bold ph-house"></i> Biệt thự</span>
           </label>
           <label class="type-opt">
             <input type="radio" name="house_type" value="chung_cu" {% if ht=='chung_cu' %}checked{% endif %}/>
-            <span>
-              <i class="ph-bold ph-buildings"></i>
-              Chung cư
-            </span>
+            <span><i class="ph-bold ph-buildings"></i> Chung cư</span>
           </label>
           <label class="type-opt">
             <input type="radio" name="house_type" value="dat_nen" {% if ht=='dat_nen' %}checked{% endif %}/>
-            <span>
-              <i class="ph-bold ph-map-trifold"></i>
-              Đất nền
-            </span>
+            <span><i class="ph-bold ph-map-trifold"></i> Đất nền</span>
           </label>
         </div>
       </div>
 
-      <!-- SUBMIT PREDICT BUTTON -->
       <button type="submit" class="btn btn--primary btn--full btn--lg" id="predictBtn" style="font-size:16px;height:54px;">
         <span class="btn-text" style="display:inline-flex;align-items:center;gap:10px;">
           <i class="ph-bold ph-sparkle"></i> Phân tích AI & Thẩm định Giá trị
@@ -159,7 +176,6 @@
   <!-- RIGHT COLUMN: PREDICTION RESULT -->
   <div class="predict-result-col" style="position:sticky;top:96px;">
     {% if error_msg %}
-    <!-- Error State -->
     <div class="result-card" style="border-color:var(--accent-red);box-shadow:0 0 25px rgba(239,68,68,0.25);">
       <div style="text-align:center;padding:12px;">
         <div style="width:64px;height:64px;border-radius:18px;background:rgba(239,68,68,0.15);color:var(--accent-red);display:inline-flex;align-items:center;justify-content:center;font-size:32px;margin-bottom:16px;">
@@ -172,77 +188,68 @@
     </div>
 
     {% elif result %}
-    <!-- Success Result Card -->
     <div class="result-card">
       <div class="result-card__header">
-        <span class="result-tag">
-          <i class="ph-fill ph-check-circle"></i> Phân tích thành công
-        </span>
+        <span class="result-tag"><i class="ph-fill ph-check-circle"></i> Phân tích thành công</span>
         <span class="result-time">{{ result.timestamp }}</span>
       </div>
 
       <div class="result-price-box">
         <div class="result-price__label">Giá trị tài sản ước tính</div>
         <div class="result-price__val">
-          {% if result.price >= 1000000000 %}
-            {{ "%.2f"|format(result.price / 1000000000) }}
-          {% elif result.price >= 1000000 %}
-            {{ "%.2f"|format(result.price / 1000000) }}
-          {% elif result.price >= 1000 %}
-            {{ "%.0f"|format(result.price / 1000) }}
-          {% else %}
-            {{ result.price }}
-          {% endif %}
+          {% if result.price >= 1000000000 %}{{ "%.2f"|format(result.price / 1000000000) }}
+          {% elif result.price >= 1000000 %}{{ "%.2f"|format(result.price / 1000000) }}
+          {% else %}{{ "{:,.0f}".format(result.price) }}{% endif %}
         </div>
         <div class="result-price__unit">
           {% if result.price >= 1000000000 %}Tỷ VNĐ
           {% elif result.price >= 1000000 %}Triệu VNĐ
-          {% elif result.price >= 1000 %}Nghìn VNĐ
           {% else %}VNĐ{% endif %}
         </div>
       </div>
 
       <div class="result-meta-list">
-        <!-- Range -->
         <div class="result-meta-item">
-          <span class="result-meta-label">Khoảng giá giao dịch thị trường</span>
-          <span class="result-meta-val" style="color:var(--accent-cyan);font-family:var(--font-mono);">
-            {% if result.min_price >= 1000000000 %}{{ "%.2f"|format(result.min_price / 1000000000) }}
-            {% elif result.min_price >= 1000000 %}{{ "%.1f"|format(result.min_price / 1000000) }}
-            {% else %}{{ "%.0f"|format(result.min_price / 1000) }}{% endif %}
-            &ndash;
-            {% if result.max_price >= 1000000000 %}{{ "%.2f"|format(result.max_price / 1000000000) }} Tỷ
-            {% elif result.max_price >= 1000000 %}{{ "%.1f"|format(result.max_price / 1000000) }} Triệu
-            {% else %}{{ "%.0f"|format(result.max_price / 1000) }} Nghìn{% endif %}
+          <span class="result-meta-label">Khu vực định giá</span>
+          <span class="result-meta-val" style="font-size:13px;">
+            {{ result.ward }}{% if result.district %}, {{ result.district }}{% endif %}, {{ result.city }}
           </span>
         </div>
 
-        <!-- Confidence -->
         <div class="result-meta-item">
-          <span class="result-meta-label">Độ tin cậy của thuật toán</span>
+          <span class="result-meta-label">Khoảng giá giao dịch tham khảo</span>
+          <span class="result-meta-val" style="color:var(--accent-cyan);font-family:var(--font-mono);">
+            {% if result.min_price >= 1000000000 %}{{ "%.2f"|format(result.min_price / 1000000000) }}
+            {% else %}{{ "%.1f"|format(result.min_price / 1000000) }}{% endif %}
+            &ndash;
+            {% if result.max_price >= 1000000000 %}{{ "%.2f"|format(result.max_price / 1000000000) }} Tỷ
+            {% else %}{{ "%.1f"|format(result.max_price / 1000000) }} Triệu{% endif %}
+          </span>
+        </div>
+
+        <div class="result-meta-item">
+          <span class="result-meta-label">Điểm R² log quy đổi</span>
           <span class="result-meta-val" style="color:var(--accent-green);background:rgba(16,185,129,0.12);padding:3px 10px;border-radius:var(--radius-full);">
             <i class="ph-fill ph-shield-check"></i> {{ result.confidence }}%
           </span>
         </div>
 
-        <!-- Street verification if provided -->
         {% if form_data.get('street') %}
         <div class="result-meta-item">
           <span class="result-meta-label">Tên đường</span>
           <span class="result-meta-val" style="font-size:13px;">
             {{ form_data.get('street') }}
             {% if result.street_validation and result.street_validation.verified %}
-              <span style="color:var(--accent-green);font-size:11.5px;margin-left:6px;"><i class="ph-fill ph-check-circle"></i> Đã xác thực thuộc phường</span>
+              <span style="color:var(--accent-green);font-size:11.5px;margin-left:6px;"><i class="ph-fill ph-check-circle"></i> Đã xác thực</span>
             {% else %}
-              <span style="color:var(--text-dim);font-size:11.5px;margin-left:6px;" title="{{ result.street_validation.message if result.street_validation else 'Chưa có danh mục đường có cấu trúc để đối chiếu' }}"><i class="ph ph-info"></i> Chưa đối chiếu danh mục đường</span>
+              <span style="color:var(--text-dim);font-size:11.5px;margin-left:6px;"><i class="ph ph-info"></i> Chưa đối chiếu danh mục đường</span>
             {% endif %}
           </span>
         </div>
         {% endif %}
 
-        <!-- Model used -->
         <div class="result-meta-item" style="border:none;padding-bottom:0;">
-          <span class="result-meta-label">Mô hình phân tích</span>
+          <span class="result-meta-label">Mô hình thực thi</span>
           <span class="result-meta-val" style="color:var(--accent-purple);">
             <i class="ph ph-cpu"></i> {{ result.algorithm }}
           </span>
@@ -256,27 +263,25 @@
     </div>
 
     {% else %}
-    <!-- Placeholder Empty State -->
     <div class="result-placeholder">
       <div style="width:72px;height:72px;border-radius:20px;background:rgba(59,130,246,0.1);color:var(--accent-blue);display:flex;align-items:center;justify-content:center;font-size:36px;">
         <i class="ph-fill ph-calculator"></i>
       </div>
       <h3>Kết quả định giá AI</h3>
-      <p>Vui lòng điền thông số bất động sản bên cạnh và bấm "Phân tích AI" để nhận định giá tức thì.</p>
+      <p>Vui lòng điền thông số bất động sản bên cạnh và bấm "Phân tích AI" để nhận định giá tức thì từ mô hình <strong>{{ active_model_info.algorithm_display }}</strong>.</p>
     </div>
     {% endif %}
 
-    <!-- Professional Valuation Tips Card -->
     <div class="card card-sub" style="margin-top:20px;display:flex;gap:16px;">
       <div style="font-size:24px;color:var(--accent-amber);flex-shrink:0;">
         <i class="ph-fill ph-lightbulb"></i>
       </div>
       <div>
-        <div style="font-size:13.5px;font-weight:700;color:#fff;margin-bottom:6px;">Lưu ý từ chuyên gia định giá</div>
+        <div style="font-size:13.5px;font-weight:700;color:#fff;margin-bottom:6px;">Lưu ý từ hệ thống định giá</div>
         <ul style="padding-left:18px;font-size:12.5px;color:var(--text-muted);line-height:1.7;">
-          <li>Nhập diện tích đất/sàn sử dụng thực tế để có kết quả chính xác nhất.</li>
-          <li>Số tầng công trình sẽ tính toán thêm giá trị hoàn thiện xây dựng vào tài sản.</li>
-          <li>Các tuyến đường kim cương (Nguyễn Huệ, Đồng Khởi...) được áp dụng ma trận hệ số trung tâm.</li>
+          <li>Chọn đúng <strong>Quận/Huyện</strong> trước khi chọn <strong>Phường/Xã</strong> để tránh trùng tên phường giữa các quận.</li>
+          <li>Nhập thêm mặt tiền, độ rộng đường và số tầng giúp mô hình ước lượng chính xác hơn.</li>
+          <li>Kết quả luôn được tính trực tiếp từ mô hình đang kích hoạt trên trang Quản trị.</li>
         </ul>
       </div>
     </div>
@@ -286,7 +291,6 @@
 
 {% block extra_js %}
 <script>
-// Prevent double submission & show loading
 document.getElementById('predictForm').addEventListener('submit', function() {
   const btn = document.getElementById('predictBtn');
   btn.querySelector('.btn-text').style.display = 'none';
@@ -294,43 +298,174 @@ document.getElementById('predictForm').addEventListener('submit', function() {
   btn.disabled = true;
 });
 
-// Dynamic location dropdown
-const LOCATIONS = {{ locations | tojson if locations else '{}' }};
-const citySel   = document.getElementById('citySelect') || document.querySelector('[name="city"]');
-const wardSel   = document.getElementById('wardSelect') || document.querySelector('[name="ward"]');
+const citySel = document.getElementById('citySelect');
+const distSel = document.getElementById('districtSelect');
+const wardSel = document.getElementById('wardSelect');
+const streetList = document.getElementById('streetSuggestions');
+const savedDistrict = (distSel && distSel.dataset.selected) ? distSel.dataset.selected.trim() : '';
 const savedWard = (wardSel && wardSel.dataset.selected) ? wardSel.dataset.selected.trim() : '';
 
-function loadWards(city, selected) {
-  if (!wardSel) return;
-  wardSel.innerHTML = '<option value="">-- Chọn Phường / Xã --</option>';
-  const wards = (LOCATIONS && LOCATIONS[city]) ? LOCATIONS[city] : [];
-  
-  let found = false;
-  wards.forEach(w => {
-    const opt = document.createElement('option');
-    opt.value = w;
-    opt.textContent = w;
-    if (w === selected) {
-      opt.selected = true;
-      found = true;
-    }
-    wardSel.appendChild(opt);
-  });
+let districtReqSeq = 0;
+let wardReqSeq = 0;
+let streetReqSeq = 0;
 
-  if (selected && !found) {
-    const oldOpt = document.createElement('option');
-    oldOpt.value = selected;
-    oldOpt.textContent = `(Giá trị cũ không còn trong danh mục: ${selected})`;
-    oldOpt.selected = true;
-    oldOpt.disabled = true;
-    wardSel.insertBefore(oldOpt, wardSel.firstChild.nextSibling);
+function resetStreetSuggestions() {
+  if (streetList) streetList.innerHTML = '';
+}
+
+function resetWardSelect(placeholder = '-- Chọn Quận / Huyện trước --', disable = true) {
+  if (!wardSel) return;
+  wardSel.innerHTML = `<option value="">${placeholder}</option>`;
+  wardSel.value = '';
+  wardSel.disabled = disable;
+}
+
+function resetDistrictSelect(placeholder = '-- Chọn Tỉnh / Thành phố trước --', disable = true) {
+  if (!distSel) return;
+  distSel.innerHTML = `<option value="">${placeholder}</option>`;
+  distSel.value = '';
+  distSel.disabled = disable;
+}
+
+async function fetchStreetSuggestions(city, district, ward = '') {
+  if (!streetList) return;
+  resetStreetSuggestions();
+  if (!city || !district) return;
+  const seq = ++streetReqSeq;
+  try {
+    const qs = new URLSearchParams({ city, district });
+    if (ward) qs.set('ward', ward);
+    const res = await fetch(`/api/locations/streets?${qs.toString()}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (seq !== streetReqSeq) return;
+    const streets = (data && Array.isArray(data.streets)) ? data.streets : [];
+    const frag = document.createDocumentFragment();
+    streets.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s;
+      frag.appendChild(opt);
+    });
+    streetList.appendChild(frag);
+  } catch (err) {
+    console.warn('Không tải được gợi ý tên đường:', err);
   }
 }
 
-if (citySel && wardSel) {
-  citySel.addEventListener('change', () => loadWards(citySel.value, ''));
+async function fetchDistricts(city, preselectDistrict = '', preselectWard = '') {
+  if (!distSel || !wardSel) return;
+  const seq = ++districtReqSeq;
+  // Luôn reset Quận/Huyện, Phường/Xã và gợi ý đường khi đổi Tỉnh/Thành phố
+  resetWardSelect('-- Chọn Quận / Huyện trước --', true);
+  resetStreetSuggestions();
+
+  if (!city) {
+    resetDistrictSelect('-- Chọn Tỉnh / Thành phố trước --', true);
+    return;
+  }
+
+  resetDistrictSelect('Đang tải Quận / Huyện...', true);
+  try {
+    const res = await fetch(`/api/locations/districts?city=${encodeURIComponent(city)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (seq !== districtReqSeq) return;
+
+    const list = (data && Array.isArray(data.districts)) ? data.districts : [];
+    if (list.length === 0) {
+      resetDistrictSelect('Không có dữ liệu Quận / Huyện', true);
+      return;
+    }
+
+    distSel.innerHTML = '<option value="">-- Chọn Quận / Huyện --</option>';
+    let matchedPreselect = false;
+    list.forEach(d => {
+      const opt = document.createElement('option');
+      opt.value = d;
+      opt.textContent = d;
+      if (preselectDistrict && d === preselectDistrict) {
+        opt.selected = true;
+        matchedPreselect = true;
+      }
+      distSel.appendChild(opt);
+    });
+    distSel.disabled = false;
+
+    if (matchedPreselect && distSel.value) {
+      await fetchWards(city, distSel.value, preselectWard);
+    } else {
+      resetWardSelect('-- Chọn Quận / Huyện trước --', true);
+    }
+  } catch (err) {
+    if (seq !== districtReqSeq) return;
+    console.error('Lỗi tải quận/huyện:', err);
+    resetDistrictSelect('Lỗi tải danh sách Quận / Huyện', true);
+  }
+}
+
+async function fetchWards(city, district, preselectWard = '') {
+  if (!wardSel) return;
+  const seq = ++wardReqSeq;
+  resetStreetSuggestions();
+
+  if (!city || !district) {
+    resetWardSelect('-- Chọn Quận / Huyện trước --', true);
+    return;
+  }
+
+  resetWardSelect('Đang tải Phường / Xã...', true);
+  try {
+    const qs = new URLSearchParams({ city, district });
+    const res = await fetch(`/api/locations/wards?${qs.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (seq !== wardReqSeq) return;
+
+    const wards = (data && Array.isArray(data.wards)) ? data.wards : [];
+    if (wards.length === 0) {
+      resetWardSelect('Không có dữ liệu Phường / Xã', true);
+      return;
+    }
+
+    wardSel.innerHTML = '<option value="">-- Chọn Phường / Xã --</option>';
+    wards.forEach(w => {
+      const opt = document.createElement('option');
+      opt.value = w;
+      opt.textContent = w;
+      if (preselectWard && w === preselectWard) {
+        opt.selected = true;
+      }
+      wardSel.appendChild(opt);
+    });
+    wardSel.disabled = false;
+    fetchStreetSuggestions(city, district, wardSel.value);
+  } catch (err) {
+    if (seq !== wardReqSeq) return;
+    console.error('Lỗi tải phường/xã:', err);
+    resetWardSelect('Lỗi tải danh sách Phường / Xã', true);
+  }
+}
+
+if (citySel && distSel && wardSel) {
+  citySel.addEventListener('change', () => {
+    const streetInput = document.getElementById('streetInput');
+    if (streetInput) streetInput.value = '';
+    fetchDistricts(citySel.value, '', '');
+  });
+  distSel.addEventListener('change', () => {
+    const streetInput = document.getElementById('streetInput');
+    if (streetInput) streetInput.value = '';
+    fetchWards(citySel.value, distSel.value, '');
+  });
+  wardSel.addEventListener('change', () => {
+    fetchStreetSuggestions(citySel.value, distSel.value, wardSel.value);
+  });
+
   if (citySel.value) {
-    loadWards(citySel.value, savedWard);
+    fetchDistricts(citySel.value, savedDistrict, savedWard);
+  } else {
+    resetDistrictSelect('-- Chọn Tỉnh / Thành phố trước --', true);
+    resetWardSelect('-- Chọn Quận / Huyện trước --', true);
   }
 }
 </script>

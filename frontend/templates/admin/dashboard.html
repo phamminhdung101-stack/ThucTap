@@ -44,9 +44,9 @@
 </div>
 
 <!-- 2. MAIN ADMIN GRID -->
-<div style="display:grid;grid-template-columns:1.8fr 1.2fr;gap:24px;align-items:start;">
+<div style="display:grid;grid-template-columns:minmax(0, 1.6fr) minmax(0, 1fr);gap:24px;align-items:start;">
   <!-- Left: Recent Predictions Table -->
-  <div class="card card--glow-blue" style="padding:0;overflow:hidden;">
+  <div class="card card--glow-blue" style="padding:0;overflow:hidden;min-width:0;">
     <div class="table-toolbar">
       <div>
         <h2 style="font-size:16px;font-weight:700;color:#fff;display:flex;align-items:center;gap:8px;">
@@ -105,7 +105,7 @@
   </div>
 
   <!-- Right: AI Model Report Console -->
-  <div class="card card--glow-purple">
+  <div class="card card--glow-purple" style="min-width:0;overflow:hidden;">
     <div class="card-header">
       <h2><i class="ph-fill ph-terminal-window" style="color:var(--accent-purple);"></i> Nhật ký mô hình AI</h2>
       <a href="/admin/train" class="btn btn--outline btn--sm"><i class="ph ph-cpu"></i> Huấn luyện</a>

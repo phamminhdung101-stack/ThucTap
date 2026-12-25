@@ -50,12 +50,17 @@ def chat_page():
 
     messages = ChatDatabaseService.get_session_messages(active_session_id, user_id)
 
+    from backend.chatbot.service import RealEstateChatService
+    llm_cfg = RealEstateChatService._get_llm_config()
+    openai_configured = bool(llm_cfg.get("api_key"))
+
     return render_template(
         "chat.html",
         sessions=sessions,
         active_session_id=active_session_id,
         messages=messages,
         user_id=user_id,
+        openai_configured=openai_configured,
     )
 
 
@@ -203,11 +208,12 @@ def api_submit_feedback():
 
 @chat_bp.route("/api/chat/suggestions", methods=["GET"])
 def api_get_suggestions():
-    """Danh sách các câu hỏi gợi ý nhanh cho người dùng."""
+    """Danh sách các câu hỏi gợi ý nhanh cho người dùng (theo dữ liệu thực tế)."""
     return jsonify({
         "success": True,
         "suggestions": [
-            {"label": "🎯 Định giá nhà", "prompt": "Nhà 70m2 tại Quận 12, TP.HCM giá 4 tỷ có hợp lý không?"},
+            {"label": "🎯 Định giá nhà Q.12", "prompt": "Nhà 70m2 tại Quận 12, TP.HCM giá 4 tỷ có hợp lý không?"},
+            {"label": "🏙️ Định giá nhà Q.1", "prompt": "Nhà 80m2 tại Phường Bến Nghé, Quận 1, TP.HCM giá khoảng bao nhiêu?"},
             {"label": "🔍 Tìm nhà dưới 3 tỷ", "prompt": "Tìm nhà dưới 3 tỷ tại TP.HCM, diện tích trên 50m2 có 2 phòng ngủ"},
             {"label": "📊 Tính tỷ suất cho thuê", "prompt": "Nhà 4 tỷ cho thuê 15 triệu/tháng thì tỷ suất sinh lời và thời gian hoàn vốn thế nào?"},
             {"label": "🏦 Bảng tính vay trả góp", "prompt": "Nếu mua nhà 3.5 tỷ vay ngân hàng 70% trong 15 năm thì mỗi tháng trả bao nhiêu tiền?"},

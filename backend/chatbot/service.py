@@ -326,17 +326,18 @@ class RealEstateChatService:
                 )
             }
 
-        # Chuẩn hóa Phường/Xã nếu có
+        # Chuẩn hóa Phường/Xã nếu có (bỏ tiền tố 'Phường '/'Xã ' khi so khớp danh mục)
         wards_in_city = catalog.get(matched_city, [])
         ward_input = specs.get("ward") or ""
+        ward_stripped = re.sub(r"^(phường|xã|thị trấn|p\.|x\.)\s+", "", ward_input.strip(), flags=re.IGNORECASE).strip()
         matched_ward = ""
         if ward_input:
             for w in wards_in_city:
-                if w.lower() == ward_input.lower():
+                if w.lower() == ward_input.lower() or w.lower() == ward_stripped.lower():
                     matched_ward = w
                     break
             if not matched_ward:
-                matched_ward = ward_input
+                matched_ward = ward_stripped or ward_input
 
         form_data = {
             "city": matched_city,
@@ -344,8 +345,8 @@ class RealEstateChatService:
             "ward": matched_ward,
             "street": specs.get("street") or "",
             "area": float(area),
-            "bedrooms": int(specs.get("bedrooms") or 2),
-            "bathrooms": int(specs.get("bathrooms") or 2),
+            "bedrooms": int(specs.get("bedrooms") or 0),
+            "bathrooms": int(specs.get("bathrooms") or 0),
             "floors": int(specs.get("floors") or 1),
             "house_type": specs.get("house_type") or "nhà riêng",
         }
@@ -356,8 +357,16 @@ class RealEstateChatService:
             pred_res["specs"] = specs
             pred_res["area"] = area
             pred_res["city"] = matched_city
-            pred_res["ward"] = matched_ward if matched_ward else "Toàn thành phố (Mặt bằng chung)"
-            pred_res["is_city_level"] = (not matched_ward)
+            dist_display = pred_res.get("district") or specs.get("district") or ""
+            if pred_res.get("ward") and pred_res["ward"] != "Toàn thành phố (Mặt bằng chung)":
+                pred_res["ward"] = f"{pred_res['ward']}, {dist_display}" if dist_display else pred_res["ward"]
+                pred_res["is_city_level"] = False
+            elif dist_display:
+                pred_res["ward"] = f"{dist_display} (Mặt bằng chung quận)"
+                pred_res["is_city_level"] = False
+            else:
+                pred_res["ward"] = "Toàn thành phố (Mặt bằng chung)"
+                pred_res["is_city_level"] = True
 
             # Đánh giá mức giá người dùng đưa ra (nếu có)
             user_price = specs.get("user_price")
@@ -392,12 +401,15 @@ class RealEstateChatService:
             params = []
 
             if specs.get("city"):
-                where_clauses.append("(city LIKE %s OR title LIKE %s)")
-                params.extend([f"%{specs['city']}%", f"%{specs['city']}%"])
+                c_short = specs["city"].replace("Tp ", "").replace("TP. ", "").strip()
+                where_clauses.append("(city LIKE %s OR city LIKE %s OR title LIKE %s)")
+                params.extend([f"%{specs['city']}%", f"%{c_short}%", f"%{c_short}%"])
 
             if specs.get("district"):
-                where_clauses.append("(district LIKE %s OR title LIKE %s)")
-                params.extend([f"%{specs['district']}%", f"%{specs['district']}%"])
+                d_clean = re.sub(r"^(quận|huyện|thành phố|thị xã|tp\.?)\s+", "", specs["district"].lower()).strip()
+                # Chỉ lọc theo district nếu cột district có giá trị hợp lệ (khác tên thành phố)
+                where_clauses.append("(district LIKE %s OR title LIKE %s OR street LIKE %s)")
+                params.extend([f"%{d_clean}%", f"%{specs['district']}%", f"%{d_clean}%"])
 
             if specs.get("user_price"):
                 if "dưới" in query_text.lower() or "duoi" in query_text.lower():
@@ -439,61 +451,8 @@ class RealEstateChatService:
                             "bathrooms": int(r.get("bathrooms") or 0),
                             "house_type": r.get("house_type") or "Nhà riêng",
                         })
-        except Exception:
-            pass
-
-        # 2. Nếu MySQL chưa có bản ghi phù hợp, tìm kiếm trong dataset.csv thực tế
-        if not results and DATASET_PATH.exists():
-            try:
-                df = pd.read_csv(DATASET_PATH)
-                df["price"] = pd.to_numeric(df["price"], errors="coerce")
-                df["area"] = pd.to_numeric(df["area"], errors="coerce")
-                df["rooms"] = pd.to_numeric(df.get("rooms", 0), errors="coerce").fillna(0)
-                df["toilets"] = pd.to_numeric(df.get("toilets", 0), errors="coerce").fillna(0)
-
-                mask = (df["price"] >= 100_000_000) & (df["area"] >= 10)
-
-                if specs.get("city"):
-                    c_canon = normalize_city(specs["city"])
-                    mask &= df["location"].astype(str).apply(lambda x: normalize_city(x) == c_canon)
-
-                if specs.get("district"):
-                    d_clean = specs["district"].lower()
-                    mask &= df["district"].astype(str).str.lower().str.contains(d_clean, na=False)
-
-                if specs.get("user_price"):
-                    if "dưới" in query_text.lower() or "duoi" in query_text.lower():
-                        mask &= (df["price"] <= float(specs["user_price"]))
-                    else:
-                        mask &= (df["price"] <= float(specs["user_price"]) * 1.25) & (df["price"] >= float(specs["user_price"]) * 0.75)
-
-                if specs.get("area"):
-                    if "trên" in query_text.lower() or "tren" in query_text.lower() or "lớn hơn" in query_text.lower():
-                        mask &= (df["area"] >= float(specs["area"]))
-                    else:
-                        mask &= (df["area"] >= float(specs["area"]) * 0.8)
-
-                if specs.get("bedrooms"):
-                    mask &= (df["rooms"] >= int(specs["bedrooms"]))
-
-                matched = df[mask].head(4)
-                for _, row in matched.iterrows():
-                    p_val = float(row["price"])
-                    results.append({
-                        "id": str(row.get("listing_id")),
-                        "title": str(row["title"])[:75],
-                        "city": str(row["location"]),
-                        "district": str(row["district"]),
-                        "street": str(row.get("address") or ""),
-                        "area": round(float(row["area"]), 1),
-                        "price": p_val,
-                        "price_formatted": cls.format_currency_vnd(p_val),
-                        "bedrooms": int(row["rooms"]),
-                        "bathrooms": int(row["toilets"]),
-                        "house_type": str(row.get("house_type") or "Nhà riêng"),
-                    })
-            except Exception:
-                pass
+        except Exception as db_err:
+            print(f"[WARN] Chatbot MySQL house search error: {db_err}")
 
         return results
 
@@ -550,38 +509,57 @@ class RealEstateChatService:
 
     @classmethod
     def execute_explanation(cls, specs: dict) -> dict:
-        """Giải thích chi tiết các thành phần đóng góp vào mức giá dự đoán của AI."""
-        bundle = load_model()
-        slope = bundle.get("slope", -0.25)
-        intercept = bundle.get("intercept", 20.17)
+        """Giải thích chi tiết các thành phần đóng góp vào mức giá dự đoán của AI (theo mô hình thực tế đang active)."""
+        try:
+            bundle = load_model()
+        except Exception as e:
+            return {
+                "slope": 0,
+                "area_effect": f"Không thể tải mô hình để giải thích: {e}",
+                "location_effect": "Vui lòng kiểm tra trạng thái mô hình tại trang quản trị.",
+                "street_effect": "",
+                "floors_effect": "",
+                "model_name": "Chưa kích hoạt",
+                "confidence": 0,
+            }
 
+        from backend.model_registry import get_algorithm_display
+        algo = bundle.get("algorithm", "")
+        algo_display = get_algorithm_display(algo)
+        feats = bundle.get("feats", [])
         area = float(specs.get("area") or 80.0)
         city = specs.get("city") or "Tp Hồ Chí Minh"
-        ward = specs.get("ward") or "Phường 1"
+        district = specs.get("district") or ""
+        ward = specs.get("ward") or ""
         street = specs.get("street") or ""
         floors = int(specs.get("floors") or 1)
 
-        log_base = intercept + slope * np.log(max(area, 1.0))
-        ppm_base = np.exp(log_base)
-
-        from backend.predict import get_street_multiplier
-        street_mult = get_street_multiplier(street, ward) if street else 1.0
-        floors_mult = 1.0 + max(0.0, float(floors) - 1.0) * 0.08
+        loc_str = ", ".join(x for x in (ward, district, city) if x)
+        if bundle.get("model_version") == 2:
+            area_effect = f"Diện tích ({area:g} m²) được đưa trực tiếp dưới dạng log(area) vào mô hình {algo_display} để phản ánh quy luật giá theo quy mô."
+            location_effect = f"Khu vực {loc_str} được mô hình {algo_display} học từ cả Quận/Huyện lẫn cặp (Quận/Huyện, Phường/Xã) thực tế."
+            street_effect = f"Tuyến đường '{street or 'chưa nêu'}' được mã hóa theo tần suất thực tế trong dữ liệu huấn luyện (không gán hệ số cứng)."
+            floors_effect = f"Số tầng ({floors} tầng) cùng mặt tiền/độ rộng đường (nếu có) được mô hình {algo_display} học trực tiếp từ dữ liệu thực tế."
+        else:
+            slope = bundle.get("slope", -0.25)
+            intercept = bundle.get("intercept", 20.17)
+            log_base = intercept + slope * np.log(max(area, 1.0))
+            ppm_base = np.exp(log_base)
+            area_effect = (
+                f"Đường cong lũy thừa diện tích (slope = {slope:.3f}): Với {area:g}m², đơn giá cơ sở khoảng {ppm_base/1e6:.1f} triệu/m²."
+            )
+            location_effect = f"Khu vực {loc_str} được mô hình {algo_display} hiệu chỉnh theo dữ liệu giao dịch địa phương."
+            street_effect = f"Tuyến đường '{street or 'khu vực'}' ảnh hưởng đến mức định giá theo dữ liệu vị trí."
+            floors_effect = f"Nhà {floors} tầng."
 
         return {
-            "slope": round(float(slope), 3),
-            "area_effect": (
-                f"Đường cong lũy thừa diện tích (slope = {slope:.3f}): Đảm bảo tổng giá TĂNG ĐƠN ĐIỆU theo diện tích. "
-                f"Với {area}m², đơn giá cơ sở ước tính khoảng {ppm_base/1e6:.1f} triệu/m²."
-            ),
-            "location_effect": f"Khu vực {ward}, {city} được mô hình Gradient Boosting hiệu chỉnh theo chất lượng hạ tầng và lịch sử giao dịch địa phương.",
-            "street_effect": (
-                f"Tuyến đường '{street}' được định giá hệ số vị trí đặc biệt x{street_mult} (Mặt tiền / Tuyến giao thương trọng điểm)."
-                if street_mult > 1.0 else f"Tuyến đường '{street or 'khu vực'}' nằm ở phân khúc đường nhánh/nội bộ tiêu chuẩn."
-            ),
-            "floors_effect": f"Nhà {floors} tầng được bổ sung hệ số công trình xây dựng x{floors_mult:.2f} (+8%/tầng mở rộng).",
-            "model_name": bundle.get("algorithm", "Gradient Boosting v2.4"),
-            "confidence": bundle.get("accuracy", 88.0),
+            "slope": round(float(bundle.get("slope", 0)), 3),
+            "area_effect": area_effect,
+            "location_effect": location_effect,
+            "street_effect": street_effect,
+            "floors_effect": floors_effect,
+            "model_name": algo_display,
+            "confidence": bundle.get("accuracy", 0),
         }
 
     # ── 4. TỔNG HỢP & GIAO TIẾP VỚI LLM / ENGINE DỰ PHÒNG ─────────────────────
@@ -668,6 +646,12 @@ class RealEstateChatService:
                     f"THÔNG BÁO QUAN TRỌNG: Người dùng chưa cung cấp diện tích sử dụng (m²). "
                     f"Bạn PHẢI hỏi người dùng bổ sung diện tích."
                 )
+            elif pred_data.get("error"):
+                metadata["prediction_error"] = pred_data["error"]
+                tool_results_text.append(
+                    f"LỖI MÔ HÌNH DỰ ĐOÁN: Không thể thực hiện định giá do lỗi hệ thống: {pred_data['error']}. "
+                    f"Hãy thông báo trung thực cho người dùng, KHÔNG tự tạo con số giá nhà giả."
+                )
 
         # 2. Chạy công cụ Tìm kiếm Bất động sản
         if is_search_intent:
@@ -711,14 +695,18 @@ class RealEstateChatService:
         if llm_cfg["api_key"]:
             try:
                 ai_text = cls._call_openai_api(user_message, history_messages, "\n\n".join(tool_results_text), llm_cfg)
-                return {
-                    "role": "assistant",
-                    "message": ai_text,
-                    "metadata": metadata,
-                    "provider": "openai"
-                }
+                if ai_text and ai_text.strip():
+                    return {
+                        "role": "assistant",
+                        "message": ai_text,
+                        "metadata": metadata,
+                        "provider": "openai",
+                    }
             except Exception as llm_err:
                 print(f"[WARN] OpenAI API error: {llm_err}, falling back to intelligent real estate engine.")
+                metadata["llm_fallback_reason"] = str(llm_err)
+        else:
+            metadata["llm_notice"] = "Chưa cấu hình OPENAI_API_KEY; đang dùng AI nội bộ kết nối trực tiếp mô hình ML & dữ liệu thực tế."
 
         # FALLBACK: Built-in Intelligent Real Estate Engine (Chuẩn hóa câu trả lời tiếng Việt chuyên nghiệp)
         fallback_text = cls._generate_intelligent_fallback_response(
@@ -729,7 +717,7 @@ class RealEstateChatService:
             "role": "assistant",
             "message": fallback_text,
             "metadata": metadata,
-            "provider": "builtin_ai"
+            "provider": "builtin_ai",
         }
 
     @classmethod
@@ -770,8 +758,9 @@ class RealEstateChatService:
                 messages=messages,
                 temperature=0.6,
                 max_tokens=900,
+                timeout=20.0,
             )
-            return resp.choices[0].message.content
+            return resp.choices[0].message.content or ""
         else:
             import requests
             headers = {
@@ -826,12 +815,22 @@ class RealEstateChatService:
         elif "unsupported_region" in metadata:
             unsupp = metadata["unsupported_region"]
             c_name = unsupp.get("city") or "khu vực này"
+            supported_list = list(get_active_location_catalog().keys())
+            supported_text = ", ".join(supported_list) if supported_list else "chưa có danh mục"
             parts.append(
                 f"### ⚠️ Giới hạn dữ liệu định giá\n\n"
                 f"Hiện tại dữ liệu huấn luyện của hệ thống chưa đủ để định giá đáng tin cậy tại **{c_name}**.\n\n"
-                f"Nền tảng **HousePrice AI** hiện hỗ trợ định giá chuyên sâu tại **52 Tỉnh / Thành phố** trọng điểm trên toàn quốc "
-                f"(như TP. Hồ Chí Minh, Hà Nội, Đà Nẵng, Bà Rịa - Vũng Tàu, Bình Dương, Đồng Nai, Cần Thơ, Hải Phòng, Khánh Hòa, Quảng Ninh, Lâm Đồng, v.v.).\n\n"
-                f"👉 *Gợi ý:* Bạn có thể tham khảo hoặc cung cấp thông tin bất động sản tại các khu vực mà hệ thống đang hỗ trợ để AI thẩm định chính xác nhất nhé!"
+                f"Nền tảng **HousePrice AI** hiện đang có dữ liệu huấn luyện thực tế tại **{len(supported_list)} tỉnh/thành phố**: "
+                f"**{supported_text}**.\n\n"
+                f"👉 *Gợi ý:* Bạn có thể cung cấp thông tin bất động sản tại khu vực được hỗ trợ để AI thẩm định chính xác nhất nhé!"
+            )
+
+        elif "prediction_error" in metadata:
+            parts.append(
+                f"### ❌ Không thể thực hiện định giá lúc này\n\n"
+                f"Mô hình AI gặp lỗi khi xử lý yêu cầu: `{metadata['prediction_error']}`\n\n"
+                f"Vui lòng báo Quản trị viên kiểm tra trạng thái mô hình tại trang **Huấn luyện AI** (`/admin/train`). "
+                f"Hệ thống không tự đưa ra con số ước đoán giả."
             )
 
         elif "missing_location" in metadata:

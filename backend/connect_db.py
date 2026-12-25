@@ -1,5 +1,7 @@
 import os
+import threading
 import mysql.connector
+from mysql.connector import pooling
 from contextlib import contextmanager
 
 DB_CONFIG = {
@@ -11,14 +13,35 @@ DB_CONFIG = {
     "charset": "utf8mb4",
 }
 
+_POOL_LOCK = threading.Lock()
+_DB_POOL = None
+
+
+def _get_pool():
+    global _DB_POOL
+    if _DB_POOL is None:
+        with _POOL_LOCK:
+            if _DB_POOL is None:
+                _DB_POOL = pooling.MySQLConnectionPool(
+                    pool_name="houseai_pool",
+                    pool_size=int(os.environ.get("DB_POOL_SIZE", 8)),
+                    pool_reset_session=True,
+                    **DB_CONFIG,
+                )
+    return _DB_POOL
+
 
 def get_connection():
-    return mysql.connector.connect(**DB_CONFIG)
+    try:
+        return _get_pool().get_connection()
+    except Exception:
+        return mysql.connector.connect(**DB_CONFIG)
 
 
 @contextmanager
 def get_cursor(dictionary=True):
     conn = get_connection()
+    cursor = None
     try:
         cursor = conn.cursor(dictionary=dictionary)
         yield cursor, conn
@@ -27,8 +50,21 @@ def get_cursor(dictionary=True):
         conn.rollback()
         raise
     finally:
-        cursor.close()
+        if cursor is not None:
+            cursor.close()
         conn.close()
+
+
+def _ensure_index(cursor, db_name: str, table: str, index_name: str, columns_sql: str):
+    """Tạo index an toàn nếu chưa tồn tại (không ảnh hưởng dữ liệu)."""
+    cursor.execute("""
+        SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND INDEX_NAME = %s
+    """, (db_name, table, index_name))
+    exists = cursor.fetchone()[0]
+    if not exists:
+        cursor.execute(f"CREATE INDEX `{index_name}` ON `{table}` ({columns_sql})")
+        print(f"Created index {index_name} on {table}({columns_sql})")
 
 
 def init_db():
@@ -145,6 +181,24 @@ def init_db():
     cursor.execute("SELECT id FROM admins WHERE username='admin'")
     if not cursor.fetchone():
         cursor.execute("INSERT INTO admins (username, password) VALUES ('admin', 'admin123')")
+
+    # Đảm bảo các index cần thiết để tăng tốc truy vấn lọc / sắp xếp
+    db_name = DB_CONFIG["database"]
+    for tbl, idx, cols in [
+        ("houses", "idx_city", "`city`"),
+        ("houses", "idx_district", "`district`"),
+        ("houses", "idx_price", "`price`"),
+        ("houses", "idx_house_type", "`house_type`"),
+        ("houses", "idx_created_at", "`created_at`"),
+        ("predictions", "idx_user_id", "`user_id`"),
+        ("predictions", "idx_created_at", "`created_at`"),
+        ("chat_sessions", "idx_chat_user_updated", "`user_id`, `updated_at`"),
+        ("chat_messages", "idx_chat_session_id", "`session_id`"),
+    ]:
+        try:
+            _ensure_index(cursor, db_name, tbl, idx, cols)
+        except Exception as idx_err:
+            print(f"[WARN] Could not ensure index {idx} on {tbl}: {idx_err}")
 
     conn.commit()
     cursor.close()

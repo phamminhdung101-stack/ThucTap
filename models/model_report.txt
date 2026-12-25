@@ -1,23 +1,25 @@
 ==========================================================
-  HOUSE PRICE AI — BÁO CÁO HUẤN LUYỆN
+  HOUSE PRICE AI — BÁO CÁO MÔ HÌNH ĐANG HOẠT ĐỘNG
 ==========================================================
-Thời gian             : 2026-11-23 21:58:23
-Phạm vi dữ liệu       : Toàn quốc (52 Tỉnh / Thành phố)
-Thuật toán            : gradient_boosting
+Mã mô hình            : random_forest_20261225_094328
+Thời gian huấn luyện  : 2026-12-25 09:43:28
+Phạm vi dữ liệu       : 1 Tỉnh/TP (22 Quận/Huyện)
+Thuật toán            : random_forest (Random Forest)
+Tham số cấu hình      : n_estimators=200, max_depth=10, min_samples_split=10, min_samples_leaf=4, random_state=42
 Chế độ                : Giá bán
 Phương pháp chia      : time (test 20%)
-Dữ liệu gốc           : 19,779 bản ghi
-Dữ liệu sau làm sạch  : 6,264 bản ghi
-Tập train             : 5,011 mẫu
-Tập test              : 1,253 mẫu
-Số phường/xã          : 1,070
+Dữ liệu gốc           : 757,055 bản ghi
+Dữ liệu sau làm sạch  : 495,578 bản ghi
+Trùng lặp đã loại bỏ  : 172,194 bản ghi
+Tập train             : 396,462 mẫu
+Tập test              : 99,116 mẫu
+Số đặc trưng đầu vào  : 12
+Phiên bản sklearn     : 1.8.0
 ----------------------------------------------------------
-R² giá log            : 0.6449
-R² giá thực           : 0.3687
-Điểm R² log quy đổi   : 64.5% (không phải accuracy phân loại)
-MAE                   : 2424.1 triệu VNĐ
-RMSE                  : 8666.9 triệu VNĐ
-R² residual trên train: 0.6960
-Baseline slope        : -0.2500
-Baseline intercept    : 20.1779
+R² giá log (test)     : 0.7642
+R² giá thực (test)    : 0.7160
+R² giá log (train)    : 0.7676
+Điểm R² log quy đổi   : 76.4% (không phải accuracy phân loại)
+MAE (test)            : 4,558.2 triệu VNĐ
+RMSE (test)           : 10,540.8 triệu VNĐ
 ==========================================================

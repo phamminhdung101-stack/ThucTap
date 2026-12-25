@@ -1,15 +1,18 @@
+import csv
 from pathlib import Path
-from datetime import datetime
 from functools import wraps
-from flask import Blueprint, render_template, request, redirect, url_for, flash, session
+from flask import Blueprint, render_template, request, redirect, url_for, flash, session, jsonify
 from backend.predict import reload_model
 from backend.data_service import (
     add_house, delete_house, get_admin_stats,
     get_all_houses, get_house, get_recent_predictions, update_house
 )
+from backend.dataset_cache import get_cached_stats, get_cached_locations
+from backend.model_registry import list_models, get_active_model_entry, activate_model
 
 admin_bp = Blueprint("admin_views", __name__)
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+COMPARISON_PATH = ROOT_DIR / "models" / "model_comparison.csv"
 
 
 def admin_required(f):
@@ -22,6 +25,20 @@ def admin_required(f):
     return decorated
 
 
+def _read_comparison_rows() -> list[dict]:
+    if not COMPARISON_PATH.exists():
+        return []
+    rows = []
+    try:
+        with COMPARISON_PATH.open("r", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                rows.append(row)
+    except Exception:
+        return []
+    return rows
+
+
 @admin_bp.route("/admin/dashboard")
 @admin_required
 def admin_dashboard():
@@ -31,20 +48,28 @@ def admin_dashboard():
     report_path  = ROOT_DIR / "models" / "model_report.txt"
     if report_path.exists():
         model_report = report_path.read_text(encoding="utf-8")
-    return render_template("admin/dashboard.html", stats=stats,
-                           recent_preds=recent_preds, model_report=model_report)
+    active_model = get_active_model_entry()
+    return render_template(
+        "admin/dashboard.html",
+        stats=stats,
+        recent_preds=recent_preds,
+        model_report=model_report,
+        active_model=active_model,
+    )
 
 
 @admin_bp.route("/admin/houses")
 @admin_required
 def admin_houses():
     search   = request.args.get("search", "").strip()
-    page     = int(request.args.get("page", 1))
+    page     = max(1, int(request.args.get("page", 1) or 1))
     per_page = 15
     houses, total = get_all_houses(search=search, page=page, per_page=per_page)
-    return render_template("admin/houses.html",
-                           houses=houses, total=total,
-                           page=page, per_page=per_page, search=search)
+    return render_template(
+        "admin/houses.html",
+        houses=houses, total=total,
+        page=page, per_page=per_page, search=search,
+    )
 
 
 @admin_bp.route("/admin/houses/add", methods=["GET", "POST"])
@@ -54,8 +79,8 @@ def admin_houses_add():
         add_house(request.form.to_dict())
         flash("Đã thêm dữ liệu nhà thành công!", "success")
         return redirect(url_for("admin_views.admin_houses"))
-    from backend.location_service import get_active_location_catalog
-    cities = list(get_active_location_catalog().keys())
+    locs = get_cached_locations()
+    cities = locs.get("cities", [])
     return render_template("admin/house_form.html", house=None, action="add", cities=cities)
 
 
@@ -70,8 +95,8 @@ def admin_houses_edit(house_id):
         update_house(house_id, request.form.to_dict())
         flash("Đã cập nhật dữ liệu nhà!", "success")
         return redirect(url_for("admin_views.admin_houses"))
-    from backend.location_service import get_active_location_catalog
-    cities = list(get_active_location_catalog().keys())
+    locs = get_cached_locations()
+    cities = locs.get("cities", [])
     return render_template("admin/house_form.html", house=house, action="edit", cities=cities)
 
 
@@ -93,46 +118,77 @@ def admin_train():
     if request.method == "POST":
         from backend.train_model import train as run_train
         try:
+            algorithm = request.form.get("algorithm", "gradient_boosting").strip()
+            test_size = float(request.form.get("test_size", 20)) / 100.0
+            n_estimators = int(request.form.get("n_estimators", 200))
+            max_depth = int(request.form.get("max_depth", 6))
+            learning_rate = float(request.form.get("learning_rate", 0.08))
+            min_samples_split = int(request.form.get("min_samples_split", 10))
+            min_samples_leaf = int(request.form.get("min_samples_leaf", 4))
+            mode = request.form.get("mode", "sale").strip()
+            set_active = request.form.get("set_active", "1") == "1"
+
             train_results = run_train(
-                algorithm   = request.form.get("algorithm", "gradient_boosting"),
-                test_size   = float(request.form.get("test_size", 20)) / 100,
-                n_estimators= int(request.form.get("n_estimators", 200)),
-                max_depth   = int(request.form.get("max_depth", 5)),
-                mode        = request.form.get("mode", "sale"),
+                algorithm=algorithm,
+                test_size=test_size,
+                n_estimators=n_estimators,
+                max_depth=max_depth,
+                learning_rate=learning_rate,
+                min_samples_split=min_samples_split,
+                min_samples_leaf=min_samples_leaf,
+                mode=mode,
+                set_active=set_active,
             )
-            reload_model()
-            flash("Huấn luyện mô hình thành công!", "success")
+            if set_active:
+                reload_model()
+            flash(
+                f"Huấn luyện thành công mô hình {train_results.get('algorithm_display', algorithm)} "
+                f"(R² log: {train_results.get('r2', 0):.4f}, MAE: {train_results.get('mae', 0)/1e6:,.1f} triệu VNĐ)!",
+                "success",
+            )
         except Exception as e:
             flash(f"Lỗi huấn luyện: {e}", "error")
 
     if report_path.exists():
         model_report = report_path.read_text(encoding="utf-8")
 
-    from backend.train_model import load_dataset, clean_and_split
-    from backend.location_service import get_active_location_catalog
-    try:
-        df_raw   = load_dataset()
-        df_all   = clean_and_split(df_raw, mode="all")
-        df_sale  = clean_and_split(df_raw, mode="sale")
-        df_rent  = clean_and_split(df_raw, mode="rent")
-        catalog  = get_active_location_catalog()
-        train_data = {
-            "total":        len(df_raw),
-            "valid":        len(df_all),
-            "invalid":      len(df_raw) - len(df_all),
-            "sales_count":  len(df_sale),
-            "rents_count":  len(df_rent),
-            "cities_count": len(catalog),
-            "last_updated": datetime.now().strftime("%Y-%m-%d"),
-        }
-    except Exception as e:
-        print(f"[WARN] train_data calc error: {e}")
-        train_data = {"total": 0, "valid": 0, "invalid": 0, "sales_count": 0, "rents_count": 0, "cities_count": 0, "last_updated": "N/A"}
+    # Đọc từ dataset_cache (<1ms) thay vì đọc lại CSV 680MB 3 lần!
+    train_data = get_cached_stats()
+    trained_models = list_models()
+    active_model = get_active_model_entry()
+    comparison_rows = _read_comparison_rows()
 
-    return render_template("admin/train.html",
-                           train_results=train_results,
-                           model_report=model_report,
-                           train_data=train_data)
+    return render_template(
+        "admin/train.html",
+        train_results=train_results,
+        model_report=model_report,
+        train_data=train_data,
+        trained_models=trained_models,
+        active_model=active_model,
+        comparison_rows=comparison_rows,
+    )
+
+
+@admin_bp.route("/admin/models/activate/<model_id>", methods=["POST"])
+@admin_required
+def admin_activate_model(model_id):
+    try:
+        entry = activate_model(model_id)
+        reload_model()
+        flash(f"Đã chuyển sang sử dụng mô hình {entry['algorithm_display']} ({model_id}).", "success")
+    except Exception as e:
+        flash(f"Không thể kích hoạt mô hình: {e}", "error")
+    return redirect(url_for("admin_views.admin_train"))
+
+
+@admin_bp.route("/api/admin/models")
+@admin_required
+def api_admin_models():
+    return jsonify({
+        "success": True,
+        "active_model": get_active_model_entry(),
+        "models": list_models(),
+    })
 
 
 @admin_bp.route("/admin/model")

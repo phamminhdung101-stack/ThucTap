@@ -427,6 +427,151 @@ def normalize_street(street: Any) -> str:
     return normalize_string(street)
 
 
+# Bản đồ chuẩn hóa tên Quận/Huyện (TP.HCM và các tỉnh thành)
+DISTRICT_CANONICAL_HCM = {
+    "1": "Quận 1", "q1": "Quận 1", "q.1": "Quận 1", "quan 1": "Quận 1", "quận 1": "Quận 1",
+    "2": "Quận 2", "q2": "Quận 2", "q.2": "Quận 2", "quan 2": "Quận 2", "quận 2": "Quận 2",
+    "3": "Quận 3", "q3": "Quận 3", "q.3": "Quận 3", "quan 3": "Quận 3", "quận 3": "Quận 3",
+    "4": "Quận 4", "q4": "Quận 4", "q.4": "Quận 4", "quan 4": "Quận 4", "quận 4": "Quận 4",
+    "5": "Quận 5", "q5": "Quận 5", "q.5": "Quận 5", "quan 5": "Quận 5", "quận 5": "Quận 5",
+    "6": "Quận 6", "q6": "Quận 6", "q.6": "Quận 6", "quan 6": "Quận 6", "quận 6": "Quận 6",
+    "7": "Quận 7", "q7": "Quận 7", "q.7": "Quận 7", "quan 7": "Quận 7", "quận 7": "Quận 7",
+    "8": "Quận 8", "q8": "Quận 8", "q.8": "Quận 8", "quan 8": "Quận 8", "quận 8": "Quận 8",
+    "9": "Quận 9", "q9": "Quận 9", "q.9": "Quận 9", "quan 9": "Quận 9", "quận 9": "Quận 9",
+    "10": "Quận 10", "q10": "Quận 10", "q.10": "Quận 10", "quan 10": "Quận 10", "quận 10": "Quận 10",
+    "11": "Quận 11", "q11": "Quận 11", "q.11": "Quận 11", "quan 11": "Quận 11", "quận 11": "Quận 11",
+    "12": "Quận 12", "q12": "Quận 12", "q.12": "Quận 12", "quan 12": "Quận 12", "quận 12": "Quận 12",
+    "thủ đức": "Thành phố Thủ Đức", "tp thủ đức": "Thành phố Thủ Đức",
+    "tp. thủ đức": "Thành phố Thủ Đức", "thành phố thủ đức": "Thành phố Thủ Đức",
+    "bình thạnh": "Quận Bình Thạnh", "quận bình thạnh": "Quận Bình Thạnh",
+    "bình tân": "Quận Bình Tân", "quận bình tân": "Quận Bình Tân",
+    "gò vấp": "Quận Gò Vấp", "quận gò vấp": "Quận Gò Vấp",
+    "phú nhuận": "Quận Phú Nhuận", "quận phú nhuận": "Quận Phú Nhuận",
+    "tân bình": "Quận Tân Bình", "quận tân bình": "Quận Tân Bình",
+    "tân phú": "Quận Tân Phú", "quận tân phú": "Quận Tân Phú",
+    "bình chánh": "Huyện Bình Chánh", "huyện bình chánh": "Huyện Bình Chánh",
+    "hóc môn": "Huyện Hóc Môn", "huyện hóc môn": "Huyện Hóc Môn",
+    "củ chi": "Huyện Củ Chi", "huyện củ chi": "Huyện Củ Chi",
+    "nhà bè": "Huyện Nhà Bè", "huyện nhà bè": "Huyện Nhà Bè",
+    "cần giờ": "Huyện Cần Giờ", "huyện cần giờ": "Huyện Cần Giờ",
+}
+
+
+def normalize_district(district: Any, city: Any = "") -> str:
+    """
+    Chuẩn hóa tên Quận/Huyện:
+    - Chuyển '1' -> 'Quận 1', 'Thủ Đức' -> 'Thành phố Thủ Đức', 'Bình Thạnh' -> 'Quận Bình Thạnh'...
+    - Loại bỏ giá trị rỗng/unknown.
+    """
+    cleaned = normalize_string(district)
+    if not cleaned:
+        return ""
+    lower = cleaned.lower()
+    canon_city = normalize_city(city) if city else ""
+    if not canon_city or canon_city == "Tp Hồ Chí Minh":
+        if lower in DISTRICT_CANONICAL_HCM:
+            return DISTRICT_CANONICAL_HCM[lower]
+    return cleaned
+
+
+def normalize_direction(direction: Any) -> str:
+    """Chuẩn hóa hướng nhà (vd: 'Đông - Nam' -> 'Đông Nam')."""
+    cleaned = normalize_string(direction)
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"\s*-\s*", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned.title()
+
+
+def natural_sort_key(text: Any) -> list:
+    """Khóa sắp xếp tự nhiên cho tên quận/phường tiếng Việt (1, 2, ..., 10 thay vì 1, 10, 2)."""
+    s = str(text or "")
+    parts = re.split(r"(\d+)", s)
+    return [int(p) if p.isdigit() else p.lower() for p in parts]
+
+
+def validate_district_ward(
+    city: Any,
+    district: Any,
+    ward: Any,
+    district_ward_catalog: dict[str, dict[str, list[str]]],
+    allow_unknown_ward: bool = False,
+) -> tuple[str, str, str]:
+    """
+    Kiểm tra nghiêm ngặt quan hệ 3 cấp: Tỉnh/TP -> Quận/Huyện -> Phường/Xã theo đúng catalog mô hình.
+    Trả về (matched_city, matched_district, matched_ward) hoặc ném ValueError tiếng Việt rõ ràng.
+    """
+    if not district_ward_catalog:
+        raise ValueError(
+            "Mô hình chưa có danh mục Quận/Huyện - Phường/Xã hợp lệ. "
+            "Quản trị viên vui lòng huấn luyện lại mô hình."
+        )
+
+    norm_city = normalize_city(city)
+    if not norm_city:
+        raise ValueError("Vui lòng chọn Tỉnh / Thành phố.")
+
+    matched_city = next(
+        (c for c in district_ward_catalog.keys() if c.lower() == norm_city.lower()),
+        None,
+    )
+    if not matched_city:
+        valid_cities = ", ".join(f"'{c}'" for c in sorted(district_ward_catalog.keys()))
+        raise ValueError(
+            f"Thành phố '{city}' không tồn tại trong danh mục của mô hình. "
+            f"Các thành phố hợp lệ: {valid_cities}."
+        )
+
+    dist_map = district_ward_catalog[matched_city]
+    norm_district = normalize_district(district, matched_city)
+    if not norm_district:
+        raise ValueError(f"Vui lòng chọn Quận / Huyện thuộc {matched_city}.")
+
+    matched_district = next(
+        (d for d in dist_map.keys() if d.lower() == norm_district.lower()),
+        None,
+    )
+    if not matched_district:
+        raise ValueError(
+            f"Quận/Huyện '{district}' không tồn tại trong danh mục của {matched_city}. "
+            f"Vui lòng chọn quận/huyện hợp lệ từ danh sách."
+        )
+
+    norm_ward = normalize_ward(ward)
+    if not norm_ward:
+        if allow_unknown_ward:
+            return matched_city, matched_district, ""
+        raise ValueError(f"Vui lòng chọn Phường / Xã thuộc {matched_district}, {matched_city}.")
+
+    wards_in_district = dist_map[matched_district]
+    matched_ward = next(
+        (w for w in wards_in_district if w.lower() == norm_ward.lower()),
+        None,
+    )
+    if not matched_ward:
+        if allow_unknown_ward:
+            return matched_city, matched_district, ""
+
+        # Kiểm tra phường này có thuộc quận/huyện khác trong cùng thành phố hay không
+        other_districts = [
+            d for d, w_list in dist_map.items()
+            if d != matched_district and any(w.lower() == norm_ward.lower() for w in w_list)
+        ]
+        if other_districts:
+            raise ValueError(
+                f"Phường/Xã '{ward}' thuộc {', '.join(sorted(other_districts, key=natural_sort_key))}, "
+                f"không thuộc {matched_district} ({matched_city}). "
+                f"Vui lòng chọn đúng phường/xã thuộc {matched_district}."
+            )
+        raise ValueError(
+            f"Phường/Xã '{ward}' không tồn tại trong danh mục của {matched_district} ({matched_city}). "
+            f"Vui lòng chọn phường/xã hợp lệ từ danh sách."
+        )
+
+    return matched_city, matched_district, matched_ward
+
+
 # ── Tạo và quản lý danh mục địa điểm ────────────────────────────────────────
 
 def build_location_catalog(df: pd.DataFrame) -> dict[str, list[str]]:

@@ -1,9 +1,8 @@
 from datetime import datetime
 from functools import wraps
 from flask import Blueprint, render_template, request, redirect, url_for, flash, session
-from backend.predict import predict_price
+from backend.predict import predict_price, get_model_location_hierarchy
 from backend.data_service import save_prediction, get_user_history, delete_prediction
-from backend.location_service import get_active_location_catalog
 
 user_bp = Blueprint("user_views", __name__)
 
@@ -25,8 +24,11 @@ def predict():
     error_msg = None
     form_data = {}
 
-    catalog = get_active_location_catalog()
-    cities = list(catalog.keys())
+    hierarchy = get_model_location_hierarchy()
+    cities = hierarchy["cities"]
+    districts_by_city = hierarchy["districts_by_city"]
+    wards_by_city_district = hierarchy["wards_by_city_district"]
+    wards_by_city = hierarchy["wards_by_city"]
 
     if request.method == "POST":
         form_data = request.form.to_dict()
@@ -41,6 +43,8 @@ def predict():
             error_msg = str(e)
         except FileNotFoundError as e:
             error_msg = str(e)
+        except RuntimeError as e:
+            error_msg = str(e)
         except Exception as e:
             error_msg = f"Lỗi dự đoán: {e}"
 
@@ -49,8 +53,12 @@ def predict():
         result=result,
         form_data=form_data,
         error_msg=error_msg,
-        locations=catalog,
+        locations=wards_by_city,
         cities=cities,
+        districts_by_city=districts_by_city,
+        wards_by_city_district=wards_by_city_district,
+        districts_count=sum(len(v) for v in districts_by_city.values()),
+        wards_count=sum(len(v) for v in wards_by_city.values()),
     )
 
 

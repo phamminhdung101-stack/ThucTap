@@ -75,7 +75,7 @@
           <a href="/predict" class="nav-item {% if request.path == '/predict' %}active{% endif %}">
             <i class="ph ph-magic-wand"></i>
             <span>Dự đoán giá nhà</span>
-            <span class="nav-badge">AI v2.4</span>
+            <span class="nav-badge">AI</span>
           </a>
           <a href="/compare" class="nav-item {% if request.path == '/compare' %}active{% endif %}">
             <i class="ph ph-chart-bar"></i>
@@ -169,9 +169,9 @@
       </div>
 
       <div class="topbar-right">
-        <div class="system-status-pill">
-          <span class="status-dot"></span>
-          <span>Gradient Boosting v2.4</span>
+        <div class="system-status-pill" title="{{ active_model_info.model_id or 'Chưa kích hoạt' }}">
+          <span class="status-dot" {% if active_model_info.status != 'active' %}style="background:var(--accent-amber);box-shadow:0 0 8px var(--accent-amber);"{% endif %}></span>
+          <span>{{ active_model_info.algorithm_display }}{% if active_model_info.accuracy %} • R² {{ active_model_info.accuracy }}%{% endif %}</span>
         </div>
 
         <a href="/predict" class="topbar-cta">

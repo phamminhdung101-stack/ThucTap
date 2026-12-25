@@ -4,6 +4,12 @@ from backend.connect_db import get_cursor
 # ── Prediction History ─────────────────────────────────────────────────
 
 def save_prediction(user_id: int, form_data: dict, result: dict):
+    district_val = (result.get("district") or form_data.get("district") or "").strip()
+    ward_val = (result.get("ward") or form_data.get("ward") or "").strip()
+    if ward_val == "Toàn thành phố (Mặt bằng chung)":
+        ward_val = ""
+    loc_label = ", ".join(x for x in (ward_val, district_val) if x) or district_val or ward_val
+
     with get_cursor() as (cursor, _):
         cursor.execute("""
             INSERT INTO predictions
@@ -12,14 +18,14 @@ def save_prediction(user_id: int, form_data: dict, result: dict):
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         """, (
             user_id,
-            form_data.get("city", ""),
-            form_data.get("district", ""),
-            form_data.get("street", ""),
+            result.get("city") or form_data.get("city", ""),
+            loc_label[:128],
+            result.get("street") or form_data.get("street", ""),
             float(form_data.get("area", 0) or 0),
             form_data.get("house_type", ""),
             int(form_data.get("bedrooms", 0) or 0),
             int(form_data.get("bathrooms", 0) or 0),
-            int(form_data.get("floors", 0) or 0),
+            int(form_data.get("floors", 1) or 1),
             result["price"],
             result["min_price"],
             result["max_price"],
@@ -165,15 +171,22 @@ def delete_house(house_id: int):
 # ── Admin Stats ────────────────────────────────────────────────────────
 
 def get_admin_stats() -> dict:
-    report_path = __import__('pathlib').Path(__file__).resolve().parent.parent / "models" / "model_report.txt"
+    from backend.model_registry import get_active_model_entry
     accuracy = "N/A"
-    if report_path.exists():
-        for line in report_path.read_text(encoding="utf-8").splitlines():
-            if "Accuracy" in line or "Điểm R² log quy đổi" in line:
-                try:
-                    accuracy = line.split(":")[-1].strip().split()[0]
-                except:
-                    pass
+    active = get_active_model_entry()
+    if active and active.get("metrics"):
+        acc = active["metrics"].get("accuracy")
+        if acc is not None:
+            accuracy = f"{acc}%"
+    else:
+        report_path = __import__('pathlib').Path(__file__).resolve().parent.parent / "models" / "model_report.txt"
+        if report_path.exists():
+            for line in report_path.read_text(encoding="utf-8").splitlines():
+                if "Accuracy" in line or "Điểm R² log quy đổi" in line:
+                    try:
+                        accuracy = line.split(":")[-1].strip().split()[0]
+                    except Exception:
+                        pass
 
     total_houses, total_preds, total_users = 0, 0, 0
     try:
