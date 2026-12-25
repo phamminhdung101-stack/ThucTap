@@ -1,0 +1,25 @@
+# Large datasets
+database/dataset.csv
+database/dataset_backup.csv
+models/trained_data.csv
+
+# Large AI model files
+models/registry/*.pkl
+models/trained_model.pkl
+models/trained_model_backup.pkl
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables & secrets
+.env
+
+# Temporary / local backup files
+*.tmp
