@@ -22,7 +22,7 @@ import pandas as pd
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT_DIR / "models" / "location_catalog.json"
 STREET_CATALOG_PATH = ROOT_DIR / "models" / "street_catalog.json"
-TRAINED_DATA_PATH = ROOT_DIR / "models" / "trained_data.csv"
+DATASET_PATH = ROOT_DIR / "database" / "dataset.csv"
 MODEL_PATH = ROOT_DIR / "models" / "trained_model.pkl"
 
 # ── Quy tắc chuẩn hóa dấu tiếng Việt (bộ gõ mới vs cũ) ────────────────────────
@@ -416,10 +416,19 @@ def normalize_city(city: Any) -> str:
 
 def normalize_ward(ward: Any) -> str:
     """
-    Chuẩn hóa tên phường/xã/thị trấn: loại bỏ khoảng trắng thừa, chuẩn hóa Unicode.
-    Giữ nguyên các hậu tố phân biệt (như 'Quận 9 cũ', 'A', 'B') để không tự ý gộp địa danh khác nhau.
+    Chuẩn hóa tên phường/xã/thị trấn: loại bỏ khoảng trắng thừa, chuẩn hóa Unicode,
+    bỏ hậu tố ghi chú quận cũ trong ngoặc như '(Quận Thủ Đức cũ)' và tiền tố hành chính
+    ('Phường ', 'Xã ', 'Thị trấn ') để đồng bộ nhất quán giữa mọi nguồn dữ liệu.
+    Giữ nguyên hậu tố phân biệt ('A', 'B', ...).
     """
-    return normalize_string(ward)
+    cleaned = normalize_string(ward)
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"\s*\([^)]*cũ\)\s*$", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"^(?:phường|xã|thị\s+trấn|p\.|x\.)\s+", "", cleaned, flags=re.IGNORECASE).strip()
+    if cleaned.lower() in INVALID_TOKENS:
+        return ""
+    return cleaned
 
 
 def normalize_street(street: Any) -> str:
@@ -676,10 +685,10 @@ def get_active_location_catalog(force_reload: bool = False) -> dict[str, list[st
         except Exception:
             pass
 
-    # 3. Trích xuất từ trained_data.csv (dành cho mô hình cũ đã train trước khi cập nhật)
-    if TRAINED_DATA_PATH.exists():
+    # 3. Trích xuất từ dataset chính thức database/dataset.csv (không dùng file dataset phụ)
+    if DATASET_PATH.exists():
         try:
-            df = pd.read_csv(TRAINED_DATA_PATH)
+            df = pd.read_csv(DATASET_PATH, usecols=["location", "ward"], low_memory=False)
             catalog = build_location_catalog(df)
             save_location_catalog(catalog)
             _cached_catalog = catalog

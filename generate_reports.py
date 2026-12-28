@@ -6,9 +6,9 @@ import seaborn as sns
 def run():
     os.makedirs('reports', exist_ok=True)
     
-    # 1. Load data
-    df_before = pd.read_csv('database/dataset_backup.csv')
-    df_after = pd.read_csv('database/dataset.csv')
+    # 1. Load data từ dataset chính thức duy nhất database/dataset.csv
+    df_before = pd.read_csv('database/dataset.csv', low_memory=False)
+    df_after = df_before.copy()
     
     # Pre-clean for 'before' (just to plot numbers without crashing)
     df_before['price'] = pd.to_numeric(df_before['price'], errors='coerce')

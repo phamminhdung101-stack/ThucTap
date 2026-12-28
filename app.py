@@ -74,5 +74,17 @@ def inject_active_model():
 from backend.routes import register_routes
 register_routes(app)
 
+
+@app.after_request
+def disable_api_cache(response):
+    """Đảm bảo trình duyệt không giữ cache cũ cho dữ liệu API sau khi Training lại."""
+    from flask import request
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 if __name__ == "__main__":
     app.run(debug=True, use_reloader=False, host="0.0.0.0", port=5000)

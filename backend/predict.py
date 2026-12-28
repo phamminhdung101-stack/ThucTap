@@ -43,6 +43,7 @@ MODEL_PATH = ROOT_DIR / "models" / "trained_model.pkl"
 _MODEL_LOCK = threading.Lock()
 _bundle: dict[str, Any] | None = None
 _bundle_path: Path | None = None
+_bundle_model_id: str | None = None
 _bundle_mtime: float = 0.0
 
 FEATURE_COLUMNS = [
@@ -81,8 +82,10 @@ def _format_load_error(err: Exception, path: Path) -> RuntimeError:
 
 def load_model(force_reload: bool = False) -> dict[str, Any]:
     """Tải đúng mô hình đang active một lần duy nhất (thread-safe). Tự phát hiện nếu active model đổi."""
-    global _bundle, _bundle_path, _bundle_mtime
+    global _bundle, _bundle_path, _bundle_model_id, _bundle_mtime
 
+    entry = get_active_model_entry()
+    active_id = (entry or {}).get("model_id")
     target_path = get_active_model_path()
     if not target_path.exists():
         raise FileNotFoundError(
@@ -95,23 +98,26 @@ def load_model(force_reload: bool = False) -> dict[str, Any]:
         not force_reload
         and _bundle is not None
         and _bundle_path == target_path
+        and _bundle_model_id == active_id
         and _bundle_mtime == current_mtime
     ):
         return _bundle
 
     with _MODEL_LOCK:
+        entry = get_active_model_entry()
+        active_id = (entry or {}).get("model_id")
         target_path = get_active_model_path()
         current_mtime = target_path.stat().st_mtime
         if (
             not force_reload
             and _bundle is not None
             and _bundle_path == target_path
+            and _bundle_model_id == active_id
             and _bundle_mtime == current_mtime
         ):
             return _bundle
 
         # Kiểm tra sớm phiên bản scikit-learn từ registry trước khi unpickle
-        entry = get_active_model_entry()
         if entry and entry.get("sklearn_version") and entry["sklearn_version"] != sklearn.__version__:
             raise RuntimeError(
                 f"Xung đột phiên bản scikit-learn: mô hình '{target_path.name}' được huấn luyện bằng "
@@ -137,15 +143,17 @@ def load_model(force_reload: bool = False) -> dict[str, Any]:
 
         _bundle = loaded
         _bundle_path = target_path
+        _bundle_model_id = active_id
         _bundle_mtime = current_mtime
         return _bundle
 
 
 def reload_model() -> dict[str, Any]:
-    global _bundle, _bundle_path, _bundle_mtime
+    global _bundle, _bundle_path, _bundle_model_id, _bundle_mtime
     with _MODEL_LOCK:
         _bundle = None
         _bundle_path = None
+        _bundle_model_id = None
         _bundle_mtime = 0.0
     clear_location_cache()
     clear_street_catalog_cache()

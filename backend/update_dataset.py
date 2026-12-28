@@ -1,7 +1,9 @@
-"""Tải và chuẩn hóa dataset nhà bán TP.HCM từ Hugging Face.
+"""Tải và chuẩn hóa dataset nhà bán TOÀN QUỐC từ Hugging Face vào database/dataset.csv.
 
 Chạy từ thư mục gốc dự án:
     python -m backend.update_dataset
+    # Hoặc chỉ lấy một số tỉnh/thành cụ thể:
+    python -m backend.update_dataset --provinces "Tp Hồ Chí Minh,Hà Nội,Đà Nẵng"
 
 Tải theo streaming để không phải nạp toàn bộ dataset 3.5 triệu dòng vào RAM.
 Dataset nguồn có giấy phép CC BY-NC 4.0: chỉ dùng cho học tập/nghiên cứu phi thương mại.
@@ -14,6 +16,8 @@ import os
 import re
 import tempfile
 from pathlib import Path
+
+from backend.location_service import normalize_city, normalize_district, normalize_ward
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 OUTPUT_PATH = ROOT_DIR / "database" / "dataset.csv"
@@ -43,11 +47,6 @@ FIELDS = [
 ]
 
 
-def is_hcm(value: object) -> bool:
-    text = str(value or "").strip().lower()
-    return bool(re.search(r"hồ\s*chí\s*minh|ho\s*chi\s*minh|tp\.?\s*hcm|tphcm", text))
-
-
 def as_number(value: object) -> float | None:
     try:
         number = float(value)
@@ -59,10 +58,18 @@ def as_number(value: object) -> float | None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Cập nhật dataset nhà bán TP.HCM")
+    parser = argparse.ArgumentParser(description="Cập nhật dataset nhà bán toàn quốc vào database/dataset.csv")
     parser.add_argument("--max-rows", type=int, default=0,
                         help="Giới hạn số dòng ghi ra để thử nghiệm; 0 = không giới hạn")
+    parser.add_argument("--provinces", type=str, default="",
+                        help="Danh sách tỉnh/TP cách nhau bằng dấu phẩy; để trống = TẤT CẢ tỉnh/thành phố")
     args = parser.parse_args()
+
+    allowed_provinces = {
+        normalize_city(p).lower()
+        for p in args.provinces.split(",")
+        if p.strip()
+    }
 
     try:
         from datasets import load_dataset
@@ -77,23 +84,27 @@ def main() -> None:
     os.close(fd)
     temp_path = Path(temp_name)
     scanned = kept = 0
+    seen_cities: set[str] = set()
     try:
-        print(f"Đang đọc dataset {DATASET_ID} theo streaming...")
+        print(f"Đang đọc dataset {DATASET_ID} theo streaming (tất cả tỉnh/thành phố)...")
         stream = load_dataset(DATASET_ID, split="train", streaming=True)
         with temp_path.open("w", newline="", encoding="utf-8-sig") as file:
             writer = csv.DictWriter(file, fieldnames=FIELDS, extrasaction="ignore")
             writer.writeheader()
             for row in stream:
                 scanned += 1
-                if not is_hcm(row.get("province_name")):
+                city = normalize_city(row.get("province_name"))
+                if not city:
                     continue
+                if allowed_provinces and city.lower() not in allowed_provinces:
+                    continue
+
                 prop_type = str(row.get("property_type_name") or "").strip()
                 if prop_type.lower() not in ALLOWED_TYPES:
                     continue
                 title = str(row.get("name") or "")
                 description = str(row.get("description") or "")
                 all_text = title + " " + description
-                # Tiêu đề cho thuê bị loại; tin bán vẫn giữ nếu mô tả nhắc nhà đang có hợp đồng thuê.
                 if RENT_PATTERN.search(title) or (RENT_PATTERN.search(all_text) and not SALE_PATTERN.search(all_text)):
                     continue
 
@@ -101,23 +112,23 @@ def main() -> None:
                 area = as_number(row.get("area"))
                 if price is None or area is None:
                     continue
-                if not (100_000_000 <= price <= 200_000_000_000 and 10 <= area <= 1_000):
+                if not (100_000_000 <= price <= 500_000_000_000 and 10 <= area <= 2_000):
                     continue
                 ppm = price / area
-                if not (5_000_000 <= ppm <= 1_000_000_000):
+                if not (5_000_000 <= ppm <= 1_500_000_000):
                     continue
 
-                ward = str(row.get("ward_name") or "").strip()
-                district = str(row.get("district_name") or "").strip()
+                ward = normalize_ward(row.get("ward_name"))
+                district = normalize_district(row.get("district_name"), city)
                 street = str(row.get("street_name") or "").strip()
-                address = ", ".join(part for part in (street, ward, district, "TP. Hồ Chí Minh") if part)
+                address = ", ".join(part for part in (street, ward, district, city) if part)
                 writer.writerow({
                     "title": title,
                     "description": description,
                     "property_type_name": prop_type,
                     "price": price,
                     "area": area,
-                    "location": "Tp Hồ Chí Minh",
+                    "location": city,
                     "ward": ward,
                     "rooms": row.get("bedroom_count"),
                     "toilets": row.get("bathroom_count"),
@@ -131,9 +142,10 @@ def main() -> None:
                     "road_width": row.get("road_width"),
                     "house_direction": row.get("house_direction"),
                 })
+                seen_cities.add(city)
                 kept += 1
                 if kept and kept % 10_000 == 0:
-                    print(f"Đã giữ {kept:,} tin phù hợp (đã quét {scanned:,})...")
+                    print(f"Đã giữ {kept:,} tin phù hợp ({len(seen_cities)} tỉnh/TP, đã quét {scanned:,})...")
                 if args.max_rows and kept >= args.max_rows:
                     break
 
@@ -145,7 +157,7 @@ def main() -> None:
         os.replace(temp_path, OUTPUT_PATH)
         print("\nCẬP NHẬT DATASET THÀNH CÔNG")
         print(f"Nguồn: {SOURCE_NAME}")
-        print(f"Đã quét: {scanned:,} dòng | Giữ lại: {kept:,} dòng")
+        print(f"Đã quét: {scanned:,} dòng | Giữ lại: {kept:,} dòng | {len(seen_cities)} Tỉnh/TP")
         print(f"Đã lưu: {OUTPUT_PATH}")
         print("Lưu ý giấy phép: CC BY-NC 4.0, chỉ sử dụng phi thương mại nếu chưa có quyền khác.")
     finally:

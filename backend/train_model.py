@@ -45,12 +45,14 @@ from backend.location_service import (
     normalize_direction,
     clear_location_cache,
 )
+from backend.dataset_cache import invalidate_dataset_cache, build_dataset_cache
 from backend.model_registry import (
     REGISTRY_DIR,
     LEGACY_MODEL_PATH,
     REPORT_PATH,
     get_algorithm_display,
     register_model,
+    record_training_failure,
     write_model_report_from_entry,
 )
 
@@ -119,10 +121,13 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
     if "title" not in df.columns:
         df["title"] = ""
 
-    # Chuẩn hóa địa điểm (nhanh theo tập unique)
+    # Chuẩn hóa địa điểm (nhanh theo tập unique, normalize district THEO TỪNG TỈNH/TP!)
     df["location"] = _map_unique(df["location"], normalize_city)
     df["ward"] = _map_unique(df["ward"], normalize_ward)
-    df["district"] = _map_unique(df["district"], lambda d: normalize_district(d, "Tp Hồ Chí Minh"))
+    raw_dist = df["district"].fillna("").astype(str)
+    pair_df = pd.DataFrame({"c": df["location"], "d": raw_dist}).drop_duplicates()
+    pair_map = {(c, d): normalize_district(d, c) for c, d in zip(pair_df["c"], pair_df["d"])}
+    df["district"] = [pair_map.get((c, d), "") for c, d in zip(df["location"], raw_dist)]
 
     if "street_name" in df.columns:
         df["street_clean"] = df["street_name"].fillna("").astype(str).str.strip().str.lower()
@@ -177,11 +182,21 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
     df = df.drop_duplicates(subset=dedup_subset).copy()
     duplicates_removed = before_dedup - len(df)
 
-    # Loại ngoại lai đuôi trên log(price_per_m2) (0.5% mỗi phía)
+    # Loại ngoại lai đuôi trên log(price_per_m2) (0.5% mỗi phía) — làm theo từng thành phố nếu đủ mẫu (>=50)
+    # để không vô tình xóa sạch các tỉnh nhỏ có mặt bằng giá khác TP.HCM.
     if len(df) >= 100:
         log_ppm = np.log(df["price_per_m2"])
-        lo, hi = log_ppm.quantile([0.005, 0.995])
-        df = df[log_ppm.between(lo, hi)].copy()
+        lo_g, hi_g = log_ppm.quantile([0.005, 0.995])
+        keep_mask = pd.Series(False, index=df.index)
+        for _, grp in df.groupby("location"):
+            if len(grp) >= 50:
+                lp = np.log(grp["price_per_m2"])
+                lo, hi = lp.quantile([0.005, 0.995])
+                keep_mask.loc[grp.index] = lp.between(lo, hi)
+            else:
+                # Tỉnh ít mẫu: giữ nguyên các tin đã đạt ngưỡng hợp lý (price_per_m2 5M..1.5B)
+                keep_mask.loc[grp.index] = True
+        df = df[keep_mask].copy()
 
     # Chuẩn hóa đặc trưng số & loại giá trị phi vật lý (để SimpleImputer trong Pipeline điền median)
     df["floors"] = pd.to_numeric(df["floor_count"], errors="coerce") if "floor_count" in df.columns else np.nan
@@ -297,25 +312,46 @@ def build_pipeline(estimator, min_frequency: int = 50) -> Pipeline:
         ("imputer", SimpleImputer(strategy="median")),
         ("scaler", StandardScaler()),
     ])
+    # Dùng OneHotEncoder riêng cho 'location' (min_frequency=1) để MỌI tỉnh/thành phố đều được học,
+    # không bị gộp thành infrequent_sklearn; dùng min_frequency nhỏ cho quận/phường và lớn hơn cho tên đường.
+    dist_freq = max(1, min(5, int(min_frequency)))
+    street_freq = max(10, int(min_frequency))
     preprocessor = ColumnTransformer([
-        ("cat", OneHotEncoder(handle_unknown="ignore", min_frequency=min_frequency, sparse_output=True), CATEGORICAL_FEATS),
+        ("cat_city", OneHotEncoder(handle_unknown="ignore", min_frequency=1, sparse_output=True), ["location"]),
+        ("cat_admin", OneHotEncoder(handle_unknown="ignore", min_frequency=dist_freq, sparse_output=True), ["district", "district_ward"]),
+        ("cat_meta", OneHotEncoder(handle_unknown="ignore", min_frequency=1, sparse_output=True), ["property_type", "direction"]),
+        ("cat_street", OneHotEncoder(handle_unknown="ignore", min_frequency=street_freq, sparse_output=True), ["street_clean"]),
         ("num", num_pipeline, NUMERIC_FEATS),
     ])
     return Pipeline([("preprocessor", preprocessor), ("model", estimator)])
 
 
 def _split_train_test(df: pd.DataFrame, test_size: float):
+    """
+    Chia train/test theo THỜI GIAN TỪNG TỈNH/THÀNH PHỐ (time_by_city):
+    - Đảm bảo không rò rỉ dữ liệu tương lai trong từng khu vực.
+    - Đảm bảo tất cả các tỉnh/thành phố (kể cả tỉnh ít mẫu hoặc ngày đăng mới hơn TP.HCM)
+      đều được đưa vào tập train thay vì dồn hết vào test!
+    """
     if "published_at" in df.columns:
         dates = pd.to_datetime(df["published_at"], errors="coerce", utc=True)
-        valid = dates.notna()
-        if valid.sum() >= 50:
-            ordered = df.assign(_date=dates).sort_values("_date", na_position="first")
-            split_at = max(1, min(len(ordered) - 1, int(len(ordered) * (1 - test_size))))
-            return (
-                ordered.iloc[:split_at].drop(columns=["_date"]),
-                ordered.iloc[split_at:].drop(columns=["_date"]),
-                "time",
-            )
+        if dates.notna().sum() >= 50:
+            work = df.assign(_date=dates)
+            train_parts = []
+            test_parts = []
+            for _, grp in work.groupby("location", sort=False):
+                ordered = grp.sort_values("_date", na_position="first")
+                n = len(ordered)
+                if n < 5:
+                    train_parts.append(ordered)
+                else:
+                    split_at = max(1, min(n - 1, int(round(n * (1 - test_size)))))
+                    train_parts.append(ordered.iloc[:split_at])
+                    test_parts.append(ordered.iloc[split_at:])
+            if train_parts and test_parts:
+                train_df = pd.concat(train_parts, ignore_index=True).drop(columns=["_date"])
+                test_df = pd.concat(test_parts, ignore_index=True).drop(columns=["_date"])
+                return train_df, test_df, "time_by_city"
     train_df, test_df = train_test_split(df, test_size=test_size, random_state=42)
     return train_df, test_df, "random"
 
@@ -393,63 +429,48 @@ def train(
     min_frequency: int = 50,
     max_train_samples: int = 0,
 ) -> dict[str, Any]:
-    """Đánh giá trên holdout theo thời gian, sau đó lưu mô hình vào Model Registry."""
+    """Đánh giá trên holdout theo thời gian từng tỉnh/TP, lưu mô hình vào Registry và không tạo dataset phụ."""
     t_start = time.time()
     alg = str(algorithm or "").strip().lower()
-    if alg not in SUPPORTED_ALGORITHMS:
-        raise ValueError(f"Thuật toán '{algorithm}' không được hỗ trợ.")
+    used_params: dict[str, Any] = {}
+    try:
+        if alg not in SUPPORTED_ALGORITHMS:
+            raise ValueError(f"Thuật toán '{algorithm}' không được hỗ trợ.")
 
-    df_raw = load_dataset()
-    df_clean, clean_meta = clean_dataset(df_raw, mode=mode)
-    n_raw = clean_meta["original_rows"]
-    n_clean = clean_meta["cleaned_rows"]
-    n_dupes = clean_meta["duplicates_removed"]
-    print(f"[train] {alg} | Raw: {n_raw:,} -> Clean ({mode}): {n_clean:,} (removed {n_dupes:,} dupes)")
+        df_raw = load_dataset()
+        df_clean, clean_meta = clean_dataset(df_raw, mode=mode)
+        n_raw = clean_meta["original_rows"]
+        n_clean = clean_meta["cleaned_rows"]
+        n_dupes = clean_meta["duplicates_removed"]
+        n_cities = int(df_clean["location"].nunique())
+        print(f"[train] {alg} | Raw: {n_raw:,} -> Clean ({mode}): {n_clean:,} ({n_cities} cities, removed {n_dupes:,} dupes)")
 
-    if n_clean < 50:
-        raise ValueError(f"Dữ liệu sau làm sạch chỉ còn {n_clean} dòng; cần ít nhất 50 dòng.")
+        if n_clean < 50:
+            raise ValueError(f"Dữ liệu sau làm sạch chỉ còn {n_clean} dòng; cần ít nhất 50 dòng.")
 
-    train_df, test_df, split_method = _split_train_test(df_clean, test_size)
-    if max_train_samples and len(train_df) > max_train_samples:
-        train_eval_df = train_df.sample(n=max_train_samples, random_state=42)
-    else:
-        train_eval_df = train_df
+        train_df, test_df, split_method = _split_train_test(df_clean, test_size)
+        if max_train_samples and len(train_df) > max_train_samples:
+            # Ưu tiên giữ 100% mẫu của các tỉnh nhỏ ngoài TP.HCM, chỉ lấy mẫu phần tỉnh lớn nhất (TP.HCM)
+            city_counts = train_df["location"].value_counts()
+            largest_city = city_counts.index[0]
+            other_df = train_df[train_df["location"] != largest_city]
+            large_df = train_df[train_df["location"] == largest_city]
+            keep_large = max(1000, max_train_samples - len(other_df))
+            if len(large_df) > keep_large:
+                large_df = large_df.sample(n=keep_large, random_state=42)
+            train_eval_df = pd.concat([other_df, large_df], ignore_index=True)
+        else:
+            train_eval_df = train_df
 
-    X_train = train_eval_df[FEATURE_COLUMNS]
-    y_train_log = np.log(train_eval_df["price"].to_numpy())
-    y_train_price = train_eval_df["price"].to_numpy()
+        X_train = train_eval_df[FEATURE_COLUMNS]
+        y_train_log = np.log(train_eval_df["price"].to_numpy())
+        y_train_price = train_eval_df["price"].to_numpy()
 
-    X_test = test_df[FEATURE_COLUMNS]
-    y_test_log = np.log(test_df["price"].to_numpy())
-    y_test_price = test_df["price"].to_numpy()
+        X_test = test_df[FEATURE_COLUMNS]
+        y_test_log = np.log(test_df["price"].to_numpy())
+        y_test_price = test_df["price"].to_numpy()
 
-    estimator, used_params = get_estimator(
-        alg,
-        n_estimators=n_estimators,
-        max_depth=max_depth,
-        learning_rate=learning_rate,
-        min_samples_split=min_samples_split,
-        min_samples_leaf=min_samples_leaf,
-    )
-    eval_pipeline = build_pipeline(estimator, min_frequency=min_frequency)
-    print(f"[train] Fitting {alg} params={used_params} on {len(X_train):,} samples; test={len(X_test):,} ({split_method})...")
-    eval_pipeline.fit(X_train, y_train_log)
-
-    y_pred_test_log = eval_pipeline.predict(X_test)
-    y_pred_train_log = eval_pipeline.predict(X_train)
-
-    mae_price, rmse_price, r2_price, r2_log = _evaluate_predictions(y_test_log, y_pred_test_log, y_test_price)
-    _, _, _, train_r2_log = _evaluate_predictions(y_train_log, y_pred_train_log, y_train_price)
-    accuracy = round(max(0.0, min(r2_log, 1.0)) * 100, 1)
-
-    location_catalog, district_ward_catalog, ward_to_districts = _build_location_metadata(df_clean)
-
-    # Fit mô hình cuối cùng trên toàn bộ train_eval hoặc toàn bộ clean data (không leak vào báo cáo đánh giá!)
-    # Để giữ độ trung thực và tránh chậm gấp đôi trên 500k dòng, có thể lưu eval_pipeline khi đã train đủ >=80% dữ liệu.
-    if max_train_samples and len(df_clean) > max_train_samples:
-        final_pipeline = eval_pipeline
-    else:
-        final_estimator, _ = get_estimator(
+        estimator, used_params = get_estimator(
             alg,
             n_estimators=n_estimators,
             max_depth=max_depth,
@@ -457,109 +478,169 @@ def train(
             min_samples_split=min_samples_split,
             min_samples_leaf=min_samples_leaf,
         )
-        final_pipeline = build_pipeline(final_estimator, min_frequency=min_frequency)
-        final_pipeline.fit(df_clean[FEATURE_COLUMNS], np.log(df_clean["price"].to_numpy()))
+        eval_pipeline = build_pipeline(estimator, min_frequency=min_frequency)
+        print(f"[train] Fitting {alg} params={used_params} on {len(X_train):,} samples ({train_eval_df['location'].nunique()} cities); test={len(X_test):,} ({split_method})...")
+        eval_pipeline.fit(X_train, y_train_log)
 
-    trained_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    model_id = f"{alg}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    duration_sec = round(time.time() - t_start, 2)
+        y_pred_test_log = eval_pipeline.predict(X_test)
+        y_pred_train_log = eval_pipeline.predict(X_train)
 
-    metrics = {
-        "mae": round(mae_price, 0),
-        "rmse": round(rmse_price, 0),
-        "r2_price": round(r2_price, 4),
-        "r2_log": round(r2_log, 4),
-        "train_r2_log": round(train_r2_log, 4),
-        "accuracy": accuracy,
-        "train_rows": int(len(X_train)),
-        "test_rows": int(len(X_test)),
-        "original_rows": int(n_raw),
-        "cleaned_rows": int(n_clean),
-        "duplicates_removed": int(n_dupes),
-        "test_size": float(test_size),
-        "split_method": split_method,
-    }
+        mae_price, rmse_price, r2_price, r2_log = _evaluate_predictions(y_test_log, y_pred_test_log, y_test_price)
+        _, _, _, train_r2_log = _evaluate_predictions(y_train_log, y_pred_train_log, y_train_price)
+        accuracy = round(max(0.0, min(r2_log, 1.0)) * 100, 1)
 
-    bundle = {
-        "model_version": 2,
-        "model_id": model_id,
-        "model": final_pipeline,
-        "feats": FEATURE_COLUMNS,
-        "categorical_feats": CATEGORICAL_FEATS,
-        "numeric_feats": NUMERIC_FEATS,
-        "algorithm": alg,
-        "algorithm_display": get_algorithm_display(alg),
-        "params": used_params,
-        "mode": mode,
-        "accuracy": accuracy,
-        "metrics": metrics,
-        "location_catalog": location_catalog,
-        "district_ward_catalog": district_ward_catalog,
-        "ward_to_districts": ward_to_districts,
-        "trained_at": trained_at,
-        "train_duration_sec": duration_sec,
-        "training_region": f"{len(location_catalog)} Tỉnh/TP ({sum(len(d) for d in district_ward_catalog.values())} Quận/Huyện)",
-        "training_rows": int(n_clean),
-        "sklearn_version": sklearn.__version__,
-        "numpy_version": np.__version__,
-        "joblib_version": joblib.__version__,
-        "python_version": platform.python_version(),
-        "slope": -0.15,   # Giữ tương thích hiển thị legacy
-        "intercept": 19.0,
-    }
+        location_catalog, district_ward_catalog, ward_to_districts = _build_location_metadata(df_clean)
+        city_count = len(location_catalog)
+        district_count = sum(len(d) for d in district_ward_catalog.values())
+        ward_count = sum(len(ws) for ws in location_catalog.values())
 
-    model_file = REGISTRY_DIR / f"{model_id}.pkl"
-    _save_bundle_atomic(bundle, model_file, location_catalog if set_active else None)
+        # Fit mô hình cuối cùng trên toàn bộ dữ liệu sạch (nếu không giới hạn max_train_samples)
+        if max_train_samples and len(df_clean) > max_train_samples:
+            final_pipeline = eval_pipeline
+        else:
+            final_estimator, _ = get_estimator(
+                alg,
+                n_estimators=n_estimators,
+                max_depth=max_depth,
+                learning_rate=learning_rate,
+                min_samples_split=min_samples_split,
+                min_samples_leaf=min_samples_leaf,
+            )
+            final_pipeline = build_pipeline(final_estimator, min_frequency=min_frequency)
+            final_pipeline.fit(df_clean[FEATURE_COLUMNS], np.log(df_clean["price"].to_numpy()))
 
-    entry = register_model(
-        model_id=model_id,
-        file_path=model_file,
-        metadata={
+        trained_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        model_id = f"{alg}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        duration_sec = round(time.time() - t_start, 2)
+
+        metrics = {
+            "mae": round(mae_price, 0),
+            "rmse": round(rmse_price, 0),
+            "r2_price": round(r2_price, 4),
+            "r2_log": round(r2_log, 4),
+            "train_r2_log": round(train_r2_log, 4),
+            "accuracy": accuracy,
+            "train_rows": int(len(X_train)),
+            "test_rows": int(len(X_test)),
+            "original_rows": int(n_raw),
+            "cleaned_rows": int(n_clean),
+            "duplicates_removed": int(n_dupes),
+            "test_size": float(test_size),
+            "split_method": split_method,
+            "city_count": int(city_count),
+            "district_count": int(district_count),
+            "ward_count": int(ward_count),
+        }
+
+        bundle = {
+            "model_version": 2,
+            "model_id": model_id,
+            "model": final_pipeline,
+            "feats": FEATURE_COLUMNS,
+            "categorical_feats": CATEGORICAL_FEATS,
+            "numeric_feats": NUMERIC_FEATS,
             "algorithm": alg,
-            "mode": mode,
+            "algorithm_display": get_algorithm_display(alg),
             "params": used_params,
+            "mode": mode,
+            "accuracy": accuracy,
+            "metrics": metrics,
+            "location_catalog": location_catalog,
+            "district_ward_catalog": district_ward_catalog,
+            "ward_to_districts": ward_to_districts,
             "trained_at": trained_at,
             "train_duration_sec": duration_sec,
-            "metrics": metrics,
-            "features": FEATURE_COLUMNS,
+            "training_region": f"{city_count} Tỉnh/TP ({district_count} Quận/Huyện)",
+            "city_count": int(city_count),
+            "district_count": int(district_count),
+            "ward_count": int(ward_count),
+            "training_rows": int(n_clean),
+            "dataset_source": "database/dataset.csv",
             "sklearn_version": sklearn.__version__,
             "numpy_version": np.__version__,
+            "joblib_version": joblib.__version__,
             "python_version": platform.python_version(),
-            "training_region": bundle["training_region"],
-        },
-        set_active=set_active,
-    )
+            "slope": -0.15,
+            "intercept": 19.0,
+        }
 
-    if set_active:
-        write_model_report_from_entry(entry)
+        model_file = REGISTRY_DIR / f"{model_id}.pkl"
+        _save_bundle_atomic(bundle, model_file, location_catalog if set_active else None)
 
-    print(
-        f"[DONE] {model_id} ({duration_sec}s) | R2_log_tr={train_r2_log:.4f} | "
-        f"R2_log_te={r2_log:.4f} | R2_price={r2_price:.4f} | "
-        f"MAE={mae_price/1e6:,.1f}M | RMSE={rmse_price/1e6:,.1f}M"
-    )
-    return {
-        "model_id": model_id,
-        "algorithm": alg,
-        "algorithm_display": get_algorithm_display(alg),
-        "mode": mode,
-        "r2": round(r2_log, 4),
-        "r2_price": round(r2_price, 4),
-        "train_r2_log": round(train_r2_log, 4),
-        "mae": round(mae_price, 0),
-        "rmse": round(rmse_price, 0),
-        "accuracy": accuracy,
-        "train_rows": int(len(X_train)),
-        "test_rows": int(len(X_test)),
-        "original_rows": int(n_raw),
-        "cleaned_rows": int(n_clean),
-        "duplicates_removed": int(n_dupes),
-        "trained_at": trained_at,
-        "train_duration_sec": duration_sec,
-        "params": used_params,
-        "evaluation_split": split_method,
-        "location_catalog": location_catalog,
-    }
+        entry = register_model(
+            model_id=model_id,
+            file_path=model_file,
+            metadata={
+                "algorithm": alg,
+                "mode": mode,
+                "params": used_params,
+                "trained_at": trained_at,
+                "train_duration_sec": duration_sec,
+                "metrics": metrics,
+                "features": FEATURE_COLUMNS,
+                "sklearn_version": sklearn.__version__,
+                "numpy_version": np.__version__,
+                "python_version": platform.python_version(),
+                "training_region": bundle["training_region"],
+                "city_count": city_count,
+                "district_count": district_count,
+                "ward_count": ward_count,
+            },
+            set_active=set_active,
+        )
+
+        if set_active:
+            write_model_report_from_entry(entry)
+            clear_location_cache()
+            invalidate_dataset_cache()
+            try:
+                build_dataset_cache(force=False)
+            except Exception:
+                pass
+
+        print(
+            f"[DONE] {model_id} ({duration_sec}s) | {city_count} cities | R2_log_tr={train_r2_log:.4f} | "
+            f"R2_log_te={r2_log:.4f} | R2_price={r2_price:.4f} | "
+            f"MAE={mae_price/1e6:,.1f}M | RMSE={rmse_price/1e6:,.1f}M"
+        )
+        return {
+            "model_id": model_id,
+            "algorithm": alg,
+            "algorithm_display": get_algorithm_display(alg),
+            "mode": mode,
+            "r2": round(r2_log, 4),
+            "r2_price": round(r2_price, 4),
+            "train_r2_log": round(train_r2_log, 4),
+            "mae": round(mae_price, 0),
+            "rmse": round(rmse_price, 0),
+            "accuracy": accuracy,
+            "train_rows": int(len(X_train)),
+            "test_rows": int(len(X_test)),
+            "original_rows": int(n_raw),
+            "cleaned_rows": int(n_clean),
+            "duplicates_removed": int(n_dupes),
+            "city_count": int(city_count),
+            "district_count": int(district_count),
+            "ward_count": int(ward_count),
+            "trained_at": trained_at,
+            "train_duration_sec": duration_sec,
+            "params": used_params,
+            "evaluation_split": split_method,
+            "location_catalog": location_catalog,
+        }
+    except Exception as exc:
+        duration_sec = round(time.time() - t_start, 2)
+        try:
+            record_training_failure(
+                algorithm=alg,
+                mode=mode,
+                params=used_params,
+                error_message=str(exc),
+                duration_sec=duration_sec,
+            )
+        except Exception:
+            pass
+        raise
 
 
 def compare_models(
@@ -576,7 +657,14 @@ def compare_models(
 
     train_df, test_df, split_method = _split_train_test(df_clean, test_size)
     if max_train_samples and len(train_df) > max_train_samples:
-        train_eval = train_df.sample(n=max_train_samples, random_state=42)
+        city_counts = train_df["location"].value_counts()
+        largest_city = city_counts.index[0]
+        other_df = train_df[train_df["location"] != largest_city]
+        large_df = train_df[train_df["location"] == largest_city]
+        keep_large = max(1000, max_train_samples - len(other_df))
+        if len(large_df) > keep_large:
+            large_df = large_df.sample(n=keep_large, random_state=42)
+        train_eval = pd.concat([other_df, large_df], ignore_index=True)
     else:
         train_eval = train_df
 

@@ -4,12 +4,8 @@ import os
 import shutil
 
 def run():
-    # 1. Backup
+    # 1. Single official dataset path (no secondary backup CSV generated inside database/)
     src = 'database/dataset.csv'
-    bak = 'database/dataset_backup.csv'
-    if not os.path.exists(bak):
-        shutil.copy(src, bak)
-        print(f"Created backup at {bak}")
 
     # 2. Analyze before
     df = pd.read_csv(src)

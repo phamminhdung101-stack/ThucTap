@@ -335,7 +335,7 @@ async function fetchStreetSuggestions(city, district, ward = '') {
   try {
     const qs = new URLSearchParams({ city, district });
     if (ward) qs.set('ward', ward);
-    const res = await fetch(`/api/locations/streets?${qs.toString()}`);
+    const res = await fetch(`/api/locations/streets?${qs.toString()}`, { cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
     if (seq !== streetReqSeq) return;
@@ -366,7 +366,7 @@ async function fetchDistricts(city, preselectDistrict = '', preselectWard = '') 
 
   resetDistrictSelect('Đang tải Quận / Huyện...', true);
   try {
-    const res = await fetch(`/api/locations/districts?city=${encodeURIComponent(city)}`);
+    const res = await fetch(`/api/locations/districts?city=${encodeURIComponent(city)}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (seq !== districtReqSeq) return;
@@ -416,7 +416,7 @@ async function fetchWards(city, district, preselectWard = '') {
   resetWardSelect('Đang tải Phường / Xã...', true);
   try {
     const qs = new URLSearchParams({ city, district });
-    const res = await fetch(`/api/locations/wards?${qs.toString()}`);
+    const res = await fetch(`/api/locations/wards?${qs.toString()}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (seq !== wardReqSeq) return;

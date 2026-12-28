@@ -38,7 +38,7 @@ def get_algorithm_display(algorithm: str) -> str:
 
 
 def _default_registry() -> dict[str, Any]:
-    return {"active_model_id": None, "models": []}
+    return {"active_model_id": None, "models": [], "training_history": []}
 
 
 def load_registry() -> dict[str, Any]:
@@ -47,6 +47,8 @@ def load_registry() -> dict[str, Any]:
     try:
         data = json.loads(REGISTRY_JSON.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("models"), list):
+            if not isinstance(data.get("training_history"), list):
+                data["training_history"] = []
             return data
     except Exception as exc:
         print(f"[WARN] Failed to read model registry: {exc}")
@@ -126,12 +128,40 @@ def register_model(
         "python_version": metadata.get("python_version", ""),
         "file_path": rel_path,
         "status": "active" if set_active else "inactive",
+        "training_status": "success",
         "training_region": metadata.get("training_region", ""),
+        "city_count": int(metadata.get("city_count", 0)),
+        "district_count": int(metadata.get("district_count", 0)),
+        "ward_count": int(metadata.get("ward_count", 0)),
+        "dataset_source": "database/dataset.csv",
     }
 
     # Replace if same id exists, else append
     reg["models"] = [m for m in reg["models"] if m.get("model_id") != model_id]
     reg["models"].append(entry)
+
+    # Record success in training_history (cap to last 30 records)
+    hist_entry = {
+        "model_id": model_id,
+        "algorithm": entry["algorithm"],
+        "algorithm_display": entry["algorithm_display"],
+        "mode": entry["mode"],
+        "trained_at": entry["trained_at"],
+        "train_duration_sec": entry["train_duration_sec"],
+        "status": "success",
+        "city_count": entry["city_count"],
+        "district_count": entry["district_count"],
+        "ward_count": entry["ward_count"],
+        "train_rows": (entry["metrics"] or {}).get("train_rows", 0),
+        "cleaned_rows": (entry["metrics"] or {}).get("cleaned_rows", 0),
+        "mae": (entry["metrics"] or {}).get("mae", 0),
+        "rmse": (entry["metrics"] or {}).get("rmse", 0),
+        "r2_price": (entry["metrics"] or {}).get("r2_price", 0),
+        "r2_log": (entry["metrics"] or {}).get("r2_log", 0),
+        "error": "",
+    }
+    reg["training_history"].append(hist_entry)
+    reg["training_history"] = reg["training_history"][-30:]
 
     if set_active:
         reg["active_model_id"] = model_id
@@ -145,6 +175,49 @@ def register_model(
 
     save_registry(reg)
     return entry
+
+
+def record_training_failure(
+    algorithm: str,
+    mode: str,
+    params: dict[str, Any] | None,
+    error_message: str,
+    duration_sec: float | None = None,
+) -> dict[str, Any]:
+    """Ghi nhận lần Training thất bại mà KHÔNG thay đổi mô hình đang hoạt động."""
+    reg = load_registry()
+    hist_entry = {
+        "model_id": "",
+        "algorithm": algorithm,
+        "algorithm_display": get_algorithm_display(algorithm),
+        "mode": mode,
+        "params": params or {},
+        "trained_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "train_duration_sec": duration_sec,
+        "status": "failed",
+        "city_count": 0,
+        "district_count": 0,
+        "ward_count": 0,
+        "train_rows": 0,
+        "cleaned_rows": 0,
+        "mae": 0,
+        "rmse": 0,
+        "r2_price": 0,
+        "r2_log": 0,
+        "error": str(error_message)[:500],
+    }
+    reg["training_history"].append(hist_entry)
+    reg["training_history"] = reg["training_history"][-30:]
+    save_registry(reg)
+    return hist_entry
+
+
+def get_training_history(limit: int = 15) -> list[dict[str, Any]]:
+    """Trả về lịch sử các lần Training (thành công và thất bại), mới nhất lên đầu."""
+    reg = load_registry()
+    hist = list(reg.get("training_history", []))
+    hist.reverse()
+    return hist[:limit]
 
 
 def write_model_report_from_entry(entry: dict[str, Any]) -> None:

@@ -8,7 +8,12 @@ from backend.data_service import (
     get_all_houses, get_house, get_recent_predictions, update_house
 )
 from backend.dataset_cache import get_cached_stats, get_cached_locations
-from backend.model_registry import list_models, get_active_model_entry, activate_model
+from backend.model_registry import (
+    list_models,
+    get_active_model_entry,
+    activate_model,
+    get_training_history,
+)
 
 admin_bp = Blueprint("admin_views", __name__)
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
@@ -143,19 +148,21 @@ def admin_train():
                 reload_model()
             flash(
                 f"Huấn luyện thành công mô hình {train_results.get('algorithm_display', algorithm)} "
-                f"(R² log: {train_results.get('r2', 0):.4f}, MAE: {train_results.get('mae', 0)/1e6:,.1f} triệu VNĐ)!",
+                f"({train_results.get('city_count', 0)} Tỉnh/TP, {train_results.get('train_rows', 0):,} mẫu train, "
+                f"R² log: {train_results.get('r2', 0):.4f}, MAE: {train_results.get('mae', 0)/1e6:,.1f} triệu VNĐ)!",
                 "success",
             )
         except Exception as e:
-            flash(f"Lỗi huấn luyện: {e}", "error")
+            flash(f"Huấn luyện thất bại (mô hình đang hoạt động vẫn được giữ nguyên): {e}", "error")
 
     if report_path.exists():
         model_report = report_path.read_text(encoding="utf-8")
 
-    # Đọc từ dataset_cache (<1ms) thay vì đọc lại CSV 680MB 3 lần!
+    # Đọc từ dataset_cache (<1ms) thay vì đọc lại CSV mỗi lần mở trang
     train_data = get_cached_stats()
     trained_models = list_models()
     active_model = get_active_model_entry()
+    training_history = get_training_history(limit=15)
     comparison_rows = _read_comparison_rows()
 
     return render_template(
@@ -165,6 +172,7 @@ def admin_train():
         train_data=train_data,
         trained_models=trained_models,
         active_model=active_model,
+        training_history=training_history,
         comparison_rows=comparison_rows,
     )
 
@@ -186,8 +194,11 @@ def admin_activate_model(model_id):
 def api_admin_models():
     return jsonify({
         "success": True,
+        "dataset_source": "database/dataset.csv",
+        "dataset_stats": get_cached_stats(),
         "active_model": get_active_model_entry(),
         "models": list_models(),
+        "training_history": get_training_history(limit=20),
     })
 
 

@@ -106,7 +106,7 @@ def build_dataset_cache(force: bool = False) -> dict[str, Any]:
             if (
                 data.get("source_size") == sig[0]
                 and data.get("source_mtime_ns") == sig[1]
-                and data.get("version") == 3
+                and data.get("version") == 4
             ):
                 _MEMORY_CACHE = data
                 _MEMORY_CACHE_SIG = sig
@@ -139,15 +139,16 @@ def build_dataset_cache(force: bool = False) -> dict[str, Any]:
     df["price"] = pd.to_numeric(df["price"], errors="coerce")
     df["area"] = pd.to_numeric(df["area"], errors="coerce")
 
-    # Fast vectorized unique-value mapping for cities/districts/wards (MUCH faster than row.apply on 757k rows!)
+    # Fast vectorized unique-value mapping for cities/districts/wards (normalize district PER CITY!)
     city_uniques = df["location"].dropna().astype(str).unique()
     city_map = {v: normalize_city(v) for v in city_uniques}
     df["_city"] = df["location"].astype(str).map(city_map).fillna("")
+    df.loc[df["location"].isna(), "_city"] = ""
 
-    dist_uniques = df["district"].dropna().astype(str).unique()
-    dist_map = {v: normalize_district(v, "Tp Hồ Chí Minh") for v in dist_uniques}
-    df["_district"] = df["district"].astype(str).map(dist_map).fillna("")
-    df.loc[df["district"].isna(), "_district"] = ""
+    raw_dist_series = df["district"].fillna("").astype(str)
+    pair_df = pd.DataFrame({"c": df["_city"], "d": raw_dist_series}).drop_duplicates()
+    pair_map = {(c, d): normalize_district(d, c) for c, d in zip(pair_df["c"], pair_df["d"])}
+    df["_district"] = [pair_map.get((c, d), "") for c, d in zip(df["_city"], raw_dist_series)]
 
     ward_uniques = df["ward"].dropna().astype(str).unique()
     ward_map = {v: normalize_ward(v) for v in ward_uniques}
@@ -309,7 +310,7 @@ def build_dataset_cache(force: bool = False) -> dict[str, Any]:
             last_dt = dt_max.strftime("%Y-%m-%d")
 
     payload: dict[str, Any] = {
-        "version": 3,
+        "version": 4,
         "exists": True,
         "source_size": sig[0],
         "source_mtime_ns": sig[1],

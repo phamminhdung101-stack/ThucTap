@@ -144,11 +144,15 @@ def api_locations():
     wards_by_city = hierarchy["wards_by_city"]
     districts_by_city = hierarchy["districts_by_city"]
     wards_by_city_district = hierarchy["wards_by_city_district"]
+    active_entry = get_active_model_entry()
     validator = StreetValidator()
     return jsonify({
         "success": bool(cities),
         "source": hierarchy["source"],
+        "dataset_source": "database/dataset.csv",
         "model_id": hierarchy.get("model_id"),
+        "trained_at": (active_entry or {}).get("trained_at"),
+        "city_count": len(cities),
         "cities": cities,
         "locations": wards_by_city,
         "districts_by_city": districts_by_city,
@@ -170,6 +174,9 @@ def api_location_cities():
     return jsonify({
         "success": bool(cities),
         "source": hierarchy["source"],
+        "dataset_source": "database/dataset.csv",
+        "model_id": hierarchy.get("model_id"),
+        "city_count": len(cities),
         "cities": cities,
     })
 
