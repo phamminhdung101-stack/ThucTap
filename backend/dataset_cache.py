@@ -106,7 +106,7 @@ def build_dataset_cache(force: bool = False) -> dict[str, Any]:
             if (
                 data.get("source_size") == sig[0]
                 and data.get("source_mtime_ns") == sig[1]
-                and data.get("version") == 4
+                and data.get("version") == 5
             ):
                 _MEMORY_CACHE = data
                 _MEMORY_CACHE_SIG = sig
@@ -215,12 +215,100 @@ def build_dataset_cache(force: bool = False) -> dict[str, Any]:
     streets_by_city_district: dict[str, dict[str, list[str]]] = {}
     streets_by_city_district_ward: dict[str, dict[str, dict[str, list[str]]]] = {}
     district_stats: dict[str, dict[str, Any]] = {}
+    city_stats: dict[str, dict[str, Any]] = {}
+
+    seg_bins = [0, 3_000_000_000, 7_000_000_000, 15_000_000_000, 30_000_000_000, 60_000_000_000, float("inf")]
+    seg_labels = ["< 3 Tỷ", "3 - 7 Tỷ", "7 - 15 Tỷ", "15 - 30 Tỷ", "30 - 60 Tỷ", "> 60 Tỷ"]
+    area_bins = [0, 40, 70, 120, 250, float("inf")]
+    area_labels = ["< 40 m²", "40 - 70 m²", "70 - 120 m²", "120 - 250 m²", "> 250 m²"]
 
     all_wards_set = set()
     all_districts_count = 0
 
     for city in cities:
         sub_city = loc_df[loc_df["_city"] == city]
+        c_prices = sub_city["price"].to_numpy()
+        c_ppms = sub_city["_ppm"].to_numpy()
+        c_areas = sub_city["area"].to_numpy()
+        c_n = int(len(c_prices))
+
+        # Price segments per city
+        seg_counts = np.histogram(c_prices, bins=seg_bins)[0].tolist()
+        c_segments = [
+            {"label": lb, "count": int(cnt), "pct": round(cnt / max(1, c_n) * 100, 1)}
+            for lb, cnt in zip(seg_labels, seg_counts)
+        ]
+
+        # Area bucket stats per city
+        c_area_stats = []
+        a_cut = pd.cut(sub_city["area"], bins=area_bins, labels=area_labels)
+        for alb in area_labels:
+            am = (a_cut == alb).to_numpy()
+            if am.sum() > 0:
+                ap = c_prices[am]
+                appm = c_ppms[am]
+                c_area_stats.append({
+                    "label": alb,
+                    "count": int(am.sum()),
+                    "avg_price": _round_float(np.mean(ap), 0),
+                    "median_price": _round_float(np.median(ap), 0),
+                    "avg_price_per_m2": _round_float(np.mean(appm), 0),
+                })
+
+        # Property type stats per city
+        c_pt_stats = []
+        if "property_type_name" in sub_city.columns:
+            for pt_name, pg in sub_city.groupby(sub_city["property_type_name"].fillna("Nhà").astype(str).str.strip()):
+                pp = pg["price"].to_numpy()
+                pppm = pg["_ppm"].to_numpy()
+                c_pt_stats.append({
+                    "type": str(pt_name),
+                    "count": int(len(pp)),
+                    "avg_price": _round_float(np.mean(pp), 0),
+                    "median_price": _round_float(np.median(pp), 0),
+                    "avg_price_per_m2": _round_float(np.mean(pppm), 0),
+                })
+            c_pt_stats.sort(key=lambda x: x["count"], reverse=True)
+
+        # Bedroom stats per city (1..6+)
+        c_bed_stats: dict[str, dict[str, Any]] = {}
+        if "rooms" in sub_city.columns:
+            r_num = pd.to_numeric(sub_city["rooms"], errors="coerce")
+            for b_val in [1, 2, 3, 4, 5]:
+                bm = (r_num == b_val).to_numpy()
+                if bm.sum() >= 3:
+                    bp = c_prices[bm]
+                    ba = c_areas[bm]
+                    bppm = c_ppms[bm]
+                    c_bed_stats[str(b_val)] = {
+                        "count": int(bm.sum()),
+                        "avg_price": _round_float(np.mean(bp), 0),
+                        "median_price": _round_float(np.median(bp), 0),
+                        "min_price": _round_float(np.min(bp), 0),
+                        "max_price": _round_float(np.max(bp), 0),
+                        "avg_area": _round_float(np.mean(ba), 1),
+                        "median_ppm": _round_float(np.median(bppm), 0),
+                    }
+
+        city_stats[city] = {
+            "city": city,
+            "count": c_n,
+            "avg_price": _round_float(np.mean(c_prices), 0),
+            "median_price": _round_float(np.median(c_prices), 0),
+            "min_price": _round_float(np.min(c_prices), 0),
+            "max_price": _round_float(np.max(c_prices), 0),
+            "q25": _round_float(np.percentile(c_prices, 25), 0),
+            "q75": _round_float(np.percentile(c_prices, 75), 0),
+            "avg_price_per_m2": _round_float(np.mean(c_ppms), 0),
+            "median_price_per_m2": _round_float(np.median(c_ppms), 0),
+            "avg_area": _round_float(np.mean(c_areas), 1),
+            "median_area": _round_float(np.median(c_areas), 1),
+            "segments": c_segments,
+            "area_buckets": c_area_stats,
+            "property_types": c_pt_stats,
+            "bedrooms": c_bed_stats,
+        }
+
         d_sub = sub_city[sub_city["_district"] != ""]
         d_counts = d_sub["_district"].value_counts()
         d_list = [str(d) for d in d_counts.index.tolist()]
@@ -310,7 +398,7 @@ def build_dataset_cache(force: bool = False) -> dict[str, Any]:
             last_dt = dt_max.strftime("%Y-%m-%d")
 
     payload: dict[str, Any] = {
-        "version": 4,
+        "version": 5,
         "exists": True,
         "source_size": sig[0],
         "source_mtime_ns": sig[1],
@@ -345,6 +433,7 @@ def build_dataset_cache(force: bool = False) -> dict[str, Any]:
             "streets_by_city_district_ward": streets_by_city_district_ward,
         },
         "district_stats": district_stats,
+        "city_stats": city_stats,
     }
 
     # Atomic write
@@ -388,6 +477,19 @@ def get_cached_stats() -> dict[str, Any]:
 
 def get_cached_charts() -> dict[str, Any]:
     return get_dataset_cache().get("charts", {})
+
+
+def get_cached_city_stats(city: str = "") -> dict[str, Any]:
+    all_stats = get_dataset_cache().get("city_stats", {})
+    if not city:
+        return all_stats
+    canon = normalize_city(city)
+    if canon in all_stats:
+        return all_stats[canon]
+    for k, v in all_stats.items():
+        if k.lower() == str(city).strip().lower():
+            return v
+    return {}
 
 
 def get_cached_district_stats(city: str = "") -> dict[str, dict[str, Any]]:

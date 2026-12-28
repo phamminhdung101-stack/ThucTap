@@ -248,6 +248,52 @@ class ChatDatabaseService:
                 return res
 
     @classmethod
+    def get_recent_messages(cls, session_id: int, user_id: int, limit: int = 10) -> list[dict]:
+        """Lấy N tin nhắn GẦN NHẤT theo thứ tự thời gian tăng dần (dùng cho ngữ cảnh hội thoại đa lượt)."""
+        session = cls.get_session(session_id, user_id)
+        if not session:
+            return []
+
+        try:
+            with get_cursor() as (cursor, _):
+                cursor.execute("""
+                    SELECT id, session_id, role, message, metadata, created_at
+                    FROM chat_messages
+                    WHERE session_id = %s
+                    ORDER BY id DESC
+                    LIMIT %s
+                """, (session_id, limit))
+                rows = cursor.fetchall()
+            rows.reverse()
+            for r in rows:
+                if r.get("created_at") and hasattr(r["created_at"], "strftime"):
+                    r["created_at"] = r["created_at"].strftime("%H:%M %d/%m")
+                if r.get("metadata") and isinstance(r["metadata"], str):
+                    try:
+                        r["metadata"] = json.loads(r["metadata"])
+                    except Exception:
+                        r["metadata"] = None
+            return rows
+        except Exception:
+            with cls._sqlite_conn() as conn:
+                cur = conn.execute("""
+                    SELECT id, session_id, role, message, metadata, created_at
+                    FROM chat_messages
+                    WHERE session_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                """, (session_id, limit))
+                rows = [dict(row) for row in cur.fetchall()]
+                rows.reverse()
+                for d in rows:
+                    if d.get("metadata") and isinstance(d["metadata"], str):
+                        try:
+                            d["metadata"] = json.loads(d["metadata"])
+                        except Exception:
+                            d["metadata"] = None
+                return rows
+
+    @classmethod
     def save_feedback(cls, message_id: int, user_id: int, rating: int, comment: str = "") -> int:
         """Lưu đánh giá câu trả lời (1 đến 5 sao) và nhận xét của người dùng."""
         rating = max(1, min(5, int(rating)))

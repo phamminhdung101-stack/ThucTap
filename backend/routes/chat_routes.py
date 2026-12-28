@@ -129,8 +129,8 @@ def api_send_message(session_id: int):
         clean_name = user_text[:35] + ("..." if len(user_text) > 35 else "")
         ChatDatabaseService.update_session_name(session_id, user_id, clean_name)
 
-    # 3. Lấy lịch sử 6 tin nhắn gần nhất để làm ngữ cảnh trò chuyện
-    history = ChatDatabaseService.get_session_messages(session_id, user_id, limit=6)
+    # 3. Lấy 10 tin nhắn GẦN NHẤT để làm ngữ cảnh hội thoại đa lượt (không lấy 6 tin cũ nhất!)
+    history = ChatDatabaseService.get_recent_messages(session_id, user_id, limit=10)
 
     # 4. Xử lý câu trả lời bằng RealEstateChatService
     ai_result = RealEstateChatService.process_message(user_text, history_messages=history)
@@ -208,15 +208,16 @@ def api_submit_feedback():
 
 @chat_bp.route("/api/chat/suggestions", methods=["GET"])
 def api_get_suggestions():
-    """Danh sách các câu hỏi gợi ý nhanh cho người dùng (theo dữ liệu thực tế)."""
+    """Danh sách các câu hỏi gợi ý nhanh cho người dùng (kết nối dữ liệu & mô hình thực tế)."""
     return jsonify({
         "success": True,
         "suggestions": [
-            {"label": "🎯 Định giá nhà Q.12", "prompt": "Nhà 70m2 tại Quận 12, TP.HCM giá 4 tỷ có hợp lý không?"},
-            {"label": "🏙️ Định giá nhà Q.1", "prompt": "Nhà 80m2 tại Phường Bến Nghé, Quận 1, TP.HCM giá khoảng bao nhiêu?"},
-            {"label": "🔍 Tìm nhà dưới 3 tỷ", "prompt": "Tìm nhà dưới 3 tỷ tại TP.HCM, diện tích trên 50m2 có 2 phòng ngủ"},
-            {"label": "📊 Tính tỷ suất cho thuê", "prompt": "Nhà 4 tỷ cho thuê 15 triệu/tháng thì tỷ suất sinh lời và thời gian hoàn vốn thế nào?"},
-            {"label": "🏦 Bảng tính vay trả góp", "prompt": "Nếu mua nhà 3.5 tỷ vay ngân hàng 70% trong 15 năm thì mỗi tháng trả bao nhiêu tiền?"},
-            {"label": "🔬 Giải thích cơ sở định giá", "prompt": "Tại sao diện tích và vị trí đường phố lại ảnh hưởng lớn đến giá căn nhà?"},
+            {"label": "🎯 Định giá 60m² Q.12", "prompt": "Nhà diện tích 60m2 tại Quận 12, TP.HCM có giá khoảng bao nhiêu?"},
+            {"label": "⚖️ So sánh TP.HCM & Hà Nội", "prompt": "So sánh giá nhà giữa TP.HCM và Hà Nội"},
+            {"label": "💰 Ngân sách 2 tỷ", "prompt": "Tôi có ngân sách 2 tỷ thì nên tìm nhà ở khu vực nào?"},
+            {"label": "📊 Giá nhà Bình Dương", "prompt": "Nhà ở Bình Dương có giá trung bình như thế nào?"},
+            {"label": "🛏️ Nhà 2PN TP.HCM", "prompt": "Nhà 2 phòng ngủ tại TP.HCM giá bao nhiêu?"},
+            {"label": "💹 Tính tỷ suất cho thuê", "prompt": "Nhà 4 tỷ cho thuê 15 triệu/tháng thì tỷ suất sinh lời và thời gian hoàn vốn thế nào?"},
+            {"label": "🔬 Yếu tố ảnh hưởng giá", "prompt": "Những yếu tố nào ảnh hưởng nhiều nhất đến giá nhà?"},
         ]
     })

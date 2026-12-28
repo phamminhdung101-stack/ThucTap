@@ -618,23 +618,26 @@
 
     <!-- PROMPT SUGGESTION CHIPS -->
     <div class="chat-suggestions-wrap" id="suggestionsWrap">
-      <div class="suggestion-chip" onclick="fillPrompt('Nhà 70m2 tại Quận 12, TP.HCM giá 4 tỷ có hợp lý không?')">
-        <span>🎯</span> Định giá 70m² Q.12 giá 4 tỷ
+      <div class="suggestion-chip" onclick="fillPrompt('Nhà diện tích 60m2 tại Quận 12, TP.HCM có giá khoảng bao nhiêu?')">
+        <span>🎯</span> Định giá 60m² Q.12
       </div>
-      <div class="suggestion-chip" onclick="fillPrompt('Nhà 80m2 tại Phường Bến Nghé, Quận 1, TP.HCM giá khoảng bao nhiêu?')">
-        <span>🏙️</span> Định giá 80m² Quận 1
+      <div class="suggestion-chip" onclick="fillPrompt('So sánh giá nhà giữa TP.HCM và Hà Nội')">
+        <span>⚖️</span> So sánh TP.HCM &amp; Hà Nội
       </div>
-      <div class="suggestion-chip" onclick="fillPrompt('Tìm nhà dưới 3 tỷ tại TP.HCM, diện tích trên 50m2 có 2 phòng ngủ')">
-        <span>🔍</span> Tìm nhà dưới 3 tỷ có 2PN
+      <div class="suggestion-chip" onclick="fillPrompt('Tôi có ngân sách 2 tỷ thì nên tìm nhà ở khu vực nào?')">
+        <span>💰</span> Ngân sách 2 tỷ mua ở đâu?
+      </div>
+      <div class="suggestion-chip" onclick="fillPrompt('Nhà ở Bình Dương có giá trung bình như thế nào?')">
+        <span>📊</span> Mặt bằng giá Bình Dương
+      </div>
+      <div class="suggestion-chip" onclick="fillPrompt('Nhà 2 phòng ngủ tại TP.HCM giá bao nhiêu?')">
+        <span>🛏️</span> Nhà 2PN tại TP.HCM
       </div>
       <div class="suggestion-chip" onclick="fillPrompt('Nhà 4 tỷ cho thuê 15 triệu/tháng thì tỷ suất sinh lời và thời gian hoàn vốn thế nào?')">
-        <span>📊</span> Tính tỷ suất cho thuê (Yield)
+        <span>💹</span> Tỷ suất cho thuê &amp; hoàn vốn
       </div>
-      <div class="suggestion-chip" onclick="fillPrompt('Nếu mua nhà 3.5 tỷ vay ngân hàng 70% trong 15 năm thì mỗi tháng trả bao nhiêu tiền?')">
-        <span>🏦</span> Bảng tính vay trả góp mua nhà
-      </div>
-      <div class="suggestion-chip" onclick="fillPrompt('Tại sao diện tích và vị trí đường phố lại ảnh hưởng lớn đến giá căn nhà?')">
-        <span>🔬</span> Giải thích cơ sở định giá AI
+      <div class="suggestion-chip" onclick="fillPrompt('Những yếu tố nào ảnh hưởng nhiều nhất đến giá nhà?')">
+        <span>🔬</span> Yếu tố ảnh hưởng giá
       </div>
     </div>
 
@@ -752,6 +755,7 @@ function sendMessage() {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: text }),
+    cache: 'no-store',
     signal: controller.signal
   })
   .then(r => r.json())
