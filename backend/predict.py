@@ -157,6 +157,11 @@ def reload_model() -> dict[str, Any]:
         _bundle_mtime = 0.0
     clear_location_cache()
     clear_street_catalog_cache()
+    try:
+        from backend.property_map import invalidate_map_cache
+        invalidate_map_cache()
+    except Exception:
+        pass
     return load_model(force_reload=True)
 
 
