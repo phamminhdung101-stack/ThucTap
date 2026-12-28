@@ -183,6 +183,46 @@ def _resolve_district(bundle: dict, norm_city: str, norm_ward: str, raw_district
     return ""
 
 
+def _predict_v3(bundle: dict, form_data: dict, norm_city: str, norm_ward: str, area: float, rooms: float, toilets: float) -> tuple[float, str]:
+    from backend.train_model import add_engineered_features, FEATURE_COLUMNS as V3_FEATS
+    raw_district = str(form_data.get("district") or "").strip()
+    norm_district = _resolve_district(bundle, norm_city, norm_ward, raw_district)
+
+    ht_raw = str(form_data.get("house_type") or "").strip().lower()
+    prop_type = HOUSE_TYPE_TO_DATASET.get(ht_raw, "Nhà")
+
+    street_clean = str(form_data.get("street") or "").strip().lower()
+    direction = normalize_direction(form_data.get("direction") or "")
+
+    floors = _to_opt_float(form_data.get("floors"), 1.0, 30.0)
+    frontage = _to_opt_float(form_data.get("frontage"), 1.0, 50.0)
+    road_width = _to_opt_float(form_data.get("road_width"), 0.5, 60.0)
+
+    raw_df = pd.DataFrame([{
+        "location": norm_city,
+        "district": norm_district,
+        "ward": norm_ward,
+        "property_type": prop_type,
+        "street_clean": street_clean,
+        "direction": direction,
+        "area": float(max(area, 1.0)),
+        "rooms": rooms if rooms > 0 else float("nan"),
+        "toilets": toilets if toilets > 0 else float("nan"),
+        "floors": floors,
+        "frontage": frontage,
+        "road_width": road_width,
+    }])
+    X = add_engineered_features(raw_df)[bundle.get("feats") or V3_FEATS]
+    log_pred = float(bundle["model"].predict(X)[0])
+    target_tf = bundle.get("target_transform", "log1p")
+    smearing = float(bundle.get("smearing_factor", 1.0))
+    if target_tf == "log1p":
+        price = float(np.expm1(np.clip(log_pred, 10.0, 29.0)) * smearing)
+    else:
+        price = float(np.exp(np.clip(log_pred, 10.0, 29.0)) * smearing)
+    return max(price, 0.0), norm_district
+
+
 def _predict_v2(bundle: dict, form_data: dict, norm_city: str, norm_ward: str, area: float, rooms: float, toilets: float) -> tuple[float, str]:
     raw_district = str(form_data.get("district") or "").strip()
     norm_district = _resolve_district(bundle, norm_city, norm_ward, raw_district)
@@ -363,7 +403,9 @@ def predict_price(
         norm_city, norm_ward, form_data.get("street")
     )
 
-    if bundle.get("model_version") == 2:
+    if bundle.get("model_version") == 3:
+        price, norm_district = _predict_v3(bundle, form_data, norm_city, norm_ward, area, rooms, toilets)
+    elif bundle.get("model_version") == 2:
         price, norm_district = _predict_v2(bundle, form_data, norm_city, norm_ward, area, rooms, toilets)
     else:
         price = _predict_legacy_v1(bundle, area, norm_city, norm_ward, rooms, toilets)

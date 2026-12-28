@@ -389,7 +389,7 @@
 
             <div class="form-group">
               <label for="algoSelect">Thuật toán học máy</label>
-              <select name="algorithm" id="algoSelect" onchange="updateHyperparamVisibility()">
+              <select name="algorithm" id="algoSelect">
                 <option value="gradient_boosting" {% if not active_model or active_model.algorithm == 'gradient_boosting' %}selected{% endif %}>Gradient Boosting Regressor</option>
                 <option value="random_forest" {% if active_model and active_model.algorithm == 'random_forest' %}selected{% endif %}>Random Forest Regressor</option>
                 <option value="linear_regression" {% if active_model and active_model.algorithm == 'linear_regression' %}selected{% endif %}>Linear Regression (Hồi quy tuyến tính)</option>
@@ -423,27 +423,27 @@
 
             <div class="train-grid-2" style="margin-bottom:14px;">
               <div class="form-group">
-                <label for="nEstInput">Số cây (n_estimators)</label>
-                <input id="nEstInput" type="number" name="n_estimators" value="200" min="20" max="600"/>
+                <label for="nEstInput">Số cây / vòng lặp (n_estimators)</label>
+                <input id="nEstInput" type="number" name="n_estimators" value="600" min="20" max="1200"/>
               </div>
               <div class="form-group">
                 <label for="maxDepthInput">Độ sâu tối đa (max_depth)</label>
-                <input id="maxDepthInput" type="number" name="max_depth" value="10" min="2" max="30"/>
+                <input id="maxDepthInput" type="number" name="max_depth" value="12" min="2" max="30"/>
               </div>
             </div>
 
             <div class="train-grid-3" id="bottomParamsGrid">
               <div class="form-group" id="lrGroup">
                 <label for="lrInput">learning_rate</label>
-                <input id="lrInput" type="number" name="learning_rate" value="0.08" min="0.01" max="0.5" step="0.01"/>
+                <input id="lrInput" type="number" name="learning_rate" value="0.04" min="0.01" max="0.5" step="0.01"/>
               </div>
               <div class="form-group">
                 <label for="splitInput">min_samples_split</label>
-                <input id="splitInput" type="number" name="min_samples_split" value="10" min="2" max="100"/>
+                <input id="splitInput" type="number" name="min_samples_split" value="8" min="2" max="100"/>
               </div>
               <div class="form-group">
                 <label for="leafInput">min_samples_leaf</label>
-                <input id="leafInput" type="number" name="min_samples_leaf" value="4" min="1" max="50"/>
+                <input id="leafInput" type="number" name="min_samples_leaf" value="25" min="1" max="100"/>
               </div>
             </div>
           </div>
@@ -744,11 +744,17 @@
 
 {% block extra_js %}
 <script>
-function updateHyperparamVisibility() {
+function updateHyperparamVisibility(applyDefaults = false) {
   const algo = document.getElementById('algoSelect').value;
   const treeWrap = document.getElementById('treeParamsWrap');
   const lrGroup = document.getElementById('lrGroup');
   const bottomGrid = document.getElementById('bottomParamsGrid');
+  const nEst = document.getElementById('nEstInput');
+  const maxDepth = document.getElementById('maxDepthInput');
+  const lr = document.getElementById('lrInput');
+  const split = document.getElementById('splitInput');
+  const leaf = document.getElementById('leafInput');
+
   if (algo === 'linear_regression') {
     treeWrap.style.display = 'none';
   } else {
@@ -756,13 +762,27 @@ function updateHyperparamVisibility() {
     if (algo === 'gradient_boosting') {
       lrGroup.style.display = 'block';
       bottomGrid.className = 'train-grid-3';
+      if (applyDefaults) {
+        if (nEst) nEst.value = 600;
+        if (maxDepth) maxDepth.value = 12;
+        if (lr) lr.value = 0.04;
+        if (split) split.value = 8;
+        if (leaf) leaf.value = 25;
+      }
     } else {
       lrGroup.style.display = 'none';
       bottomGrid.className = 'train-grid-2';
+      if (applyDefaults) {
+        if (nEst) nEst.value = 150;
+        if (maxDepth) maxDepth.value = 18;
+        if (split) split.value = 8;
+        if (leaf) leaf.value = 3;
+      }
     }
   }
 }
-updateHyperparamVisibility();
+updateHyperparamVisibility(true);
+document.getElementById('algoSelect').addEventListener('change', () => updateHyperparamVisibility(true));
 
 document.getElementById('trainForm').addEventListener('submit', function() {
   const btn = document.getElementById('trainBtn');

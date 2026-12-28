@@ -250,6 +250,9 @@ def write_model_report_from_entry(entry: dict[str, Any]) -> None:
         f"Điểm R² log quy đổi   : {m.get('accuracy', 0)}% (không phải accuracy phân loại)",
         f"MAE (test)            : {m.get('mae', 0) / 1_000_000:,.1f} triệu VNĐ",
         f"RMSE (test)           : {m.get('rmse', 0) / 1_000_000:,.1f} triệu VNĐ",
+        f"MAPE / sMAPE (test)   : {m.get('mape', 0):.2f}% / {m.get('smape', 0):.2f}%",
+        f"Mean Bias (test)      : {m.get('bias_pct', 0):+.2f}% (Smearing: {m.get('smearing_factor', 1.0):.4f})",
+        f"Tỷ lệ thấp / cao      : {m.get('underpredict_rate', 0):.1f}% / {m.get('overpredict_rate', 0):.1f}%",
         "=" * 58,
     ])
     REPORT_PATH.write_text(report, encoding="utf-8")

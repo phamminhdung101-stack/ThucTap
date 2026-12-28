@@ -1,25 +1,28 @@
 ==========================================================
   HOUSE PRICE AI — BÁO CÁO MÔ HÌNH ĐANG HOẠT ĐỘNG
 ==========================================================
-Mã mô hình            : random_forest_20261228_174423
-Thời gian huấn luyện  : 2026-12-28 17:44:23
+Mã mô hình            : gradient_boosting_20261228_182217
+Thời gian huấn luyện  : 2026-12-28 18:22:17
 Phạm vi dữ liệu       : 46 Tỉnh/TP (179 Quận/Huyện)
-Thuật toán            : random_forest (Random Forest)
-Tham số cấu hình      : n_estimators=200, max_depth=10, min_samples_split=10, min_samples_leaf=4, random_state=42
+Thuật toán            : gradient_boosting (Gradient Boosting)
+Tham số cấu hình      : max_iter=700, learning_rate=0.04, max_leaf_nodes=255, min_samples_leaf=25, l2_regularization=3.0, random_state=42
 Chế độ                : Giá bán
 Phương pháp chia      : time_by_city (test 20%)
 Dữ liệu gốc           : 506,535 bản ghi
 Dữ liệu sau làm sạch  : 501,464 bản ghi
 Trùng lặp đã loại bỏ  : 0 bản ghi
-Tập train             : 401,180 mẫu
+Tập train             : 341,011 mẫu
 Tập test              : 100,284 mẫu
-Số đặc trưng đầu vào  : 12
+Số đặc trưng đầu vào  : 19
 Phiên bản sklearn     : 1.10.0
 ----------------------------------------------------------
-R² giá log (test)     : 0.7559
-R² giá thực (test)    : 0.7064
-R² giá log (train)    : 0.7613
-Điểm R² log quy đổi   : 75.6% (không phải accuracy phân loại)
-MAE (test)            : 4,603.4 triệu VNĐ
-RMSE (test)           : 10,664.2 triệu VNĐ
+R² giá log (test)     : 0.8663
+R² giá thực (test)    : 0.8420
+R² giá log (train)    : 0.8948
+Điểm R² log quy đổi   : 86.6% (không phải accuracy phân loại)
+MAE (test)            : 3,248.6 triệu VNĐ
+RMSE (test)           : 7,823.7 triệu VNĐ
+MAPE / sMAPE (test)   : 23.02% / 20.64%
+Mean Bias (test)      : -3.52% (Smearing: 1.0564)
+Tỷ lệ thấp / cao      : 47.8% / 52.2%
 ==========================================================

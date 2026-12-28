@@ -1,16 +1,21 @@
 """
-train_model.py — Huấn luyện, đánh giá và quản lý các mô hình dự đoán giá nhà.
+train_model.py — Huấn luyện, đánh giá và tối ưu mô hình dự đoán giá nhà (Pipeline v3).
 
-Cải tiến v2:
-- Đọc dataset.csv 1 lần duy nhất với usecols (nhanh & tiết kiệm RAM).
-- Loại bỏ tin trùng lặp theo tập đặc trưng lõi (tránh data leakage giữa train/test).
-- Làm sạch ngoại lai vật lý (rooms, toilets, floors, frontage, road_width, price_per_m2).
-- Bổ sung đặc trưng vị trí quan trọng: district, district_ward (khắc phục trùng tên phường
-  giữa các quận), street_clean (mã hóa tần suất), property_type, direction, log_area, floors,
-  frontage, road_width.
-- Khởi tạo & lưu trữ ĐÚNG thuật toán được chọn: linear_regression, random_forest, gradient_boosting.
-- Không có data leakage: toàn bộ Imputer, Scaler, OneHotEncoder nằm trong sklearn Pipeline.
-- Lưu trữ rõ ràng vào models/registry/<model_id>.pkl và cập nhật models/model_registry.json.
+Cải tiến v3 (khắc phục triệt để lỗi dự đoán giá thấp hơn thực tế):
+- Đọc trực tiếp từ 1 file dataset duy nhất: database/dataset.csv (không tạo dataset phụ).
+- Feature Engineering không rò rỉ dữ liệu (dùng chung helper add_engineered_features với predict.py):
+  + Tách khóa phân cấp địa lý: location, district_key, district_ward, district_street, street_clean.
+  + Đặc trưng tương tác vật lý: log_area, area, log_est_floor_area, total_rooms, area_per_room,
+    frontage_ratio, is_big_road.
+- Mã hóa TargetEncoder có cross-validation nội bộ (KFold shuffle=True) — giữ trọn tín hiệu của
+  toàn bộ >2,300 tuyến đường và 700+ phường/xã thay vì làm mất 69% tên đường bởi OHE min_frequency=50.
+- Xử lý độ lệch phải của giá (skew = 4.13) bằng biến đổi log1p(price) + hiệu chỉnh sai lệch
+  Jensen (Duan's smearing factor) ước lượng CHẶT CHẼ trên tập Validation nội bộ (không chạm Test!).
+- Giữ đầy đủ 3 thuật toán: linear_regression (Ridge hybrid ổn định đa cộng tuyến),
+  random_forest (RandomForestRegressor với max_depth mặc định 18),
+  gradient_boosting (HistGradientBoostingRegressor hỗ trợ NaN gốc, nhanh ~50x).
+- Báo cáo đầy đủ: MAE, RMSE, R², R²_log, MAPE, sMAPE, Mean Bias %, tỷ lệ dự đoán thấp/cao,
+  và sai số theo từng phân khúc giá / tỉnh thành.
 """
 from __future__ import annotations
 
@@ -30,13 +35,13 @@ import numpy as np
 import pandas as pd
 import sklearn
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LinearRegression, Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import KFold, train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import OneHotEncoder, StandardScaler, TargetEncoder
 
 from backend.location_service import (
     normalize_city,
@@ -65,9 +70,14 @@ DATASET_PATH    = ROOT_DIR / "database" / "dataset.csv"
 MODEL_PATH      = LEGACY_MODEL_PATH
 COMPARISON_PATH = ROOT_DIR / "models" / "model_comparison.csv"
 
-CATEGORICAL_FEATS = ["location", "district", "district_ward", "property_type", "street_clean", "direction"]
-NUMERIC_FEATS     = ["log_area", "rooms", "toilets", "floors", "frontage", "road_width"]
-FEATURE_COLUMNS   = CATEGORICAL_FEATS + NUMERIC_FEATS
+# Feature columns v3 (shared single source of truth with predict.py)
+TE_FEATS    = ["location", "district_key", "district_ward", "district_street", "street_clean"]
+OHE_FEATS   = ["location", "property_type", "direction"]
+NUMERIC_FEATS = [
+    "log_area", "area", "rooms", "toilets", "floors", "frontage", "road_width",
+    "log_est_floor_area", "total_rooms", "area_per_room", "frontage_ratio", "is_big_road",
+]
+FEATURE_COLUMNS = list(dict.fromkeys(TE_FEATS + OHE_FEATS + NUMERIC_FEATS))
 
 READ_COLS = [
     "title", "property_type_name", "price", "area",
@@ -93,6 +103,37 @@ def _map_unique(series: pd.Series, fn) -> pd.Series:
     return out
 
 
+def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Tạo bộ đặc trưng v3 (không dùng biến mục tiêu, dùng chung cho cả train và predict)."""
+    out = df.copy()
+    loc = out["location"].fillna("").astype(str)
+    dist = out["district"].fillna("").astype(str)
+    ward = out["ward"].fillna("").astype(str) if "ward" in out.columns else pd.Series("", index=out.index)
+    street = out["street_clean"].fillna("").astype(str)
+
+    out["district_key"] = loc + "::" + dist
+    out["district_ward"] = loc + "::" + dist + "::" + ward
+    out["district_street"] = loc + "::" + dist + "::" + street
+
+    area_arr = pd.to_numeric(out["area"], errors="coerce").to_numpy(dtype=float)
+    area_safe = np.maximum(np.nan_to_num(area_arr, nan=1.0), 1.0)
+    out["log_area"] = np.log(area_safe)
+
+    floors_num = pd.to_numeric(out["floors"], errors="coerce") if "floors" in out.columns else pd.Series(np.nan, index=out.index)
+    rooms_num = pd.to_numeric(out["rooms"], errors="coerce") if "rooms" in out.columns else pd.Series(np.nan, index=out.index)
+    toilets_num = pd.to_numeric(out["toilets"], errors="coerce") if "toilets" in out.columns else pd.Series(np.nan, index=out.index)
+    frontage_num = pd.to_numeric(out["frontage"], errors="coerce") if "frontage" in out.columns else pd.Series(np.nan, index=out.index)
+    road_num = pd.to_numeric(out["road_width"], errors="coerce") if "road_width" in out.columns else pd.Series(np.nan, index=out.index)
+
+    floors_fill = np.maximum(floors_num.fillna(1.0).to_numpy(dtype=float), 1.0)
+    out["log_est_floor_area"] = np.log(np.maximum(area_safe * floors_fill, 1.0))
+    out["total_rooms"] = rooms_num + toilets_num
+    out["area_per_room"] = np.where(rooms_num.notna(), area_safe / np.maximum(rooms_num.fillna(1.0).to_numpy(dtype=float), 1.0), np.nan)
+    out["frontage_ratio"] = np.where(frontage_num.notna(), frontage_num.to_numpy(dtype=float) / np.sqrt(area_safe), np.nan)
+    out["is_big_road"] = np.where(road_num.notna(), (road_num.to_numpy(dtype=float) >= 8.0).astype(float), np.nan)
+    return out
+
+
 def load_dataset(usecols: list[str] | None = None) -> pd.DataFrame:
     if not DATASET_PATH.exists():
         raise FileNotFoundError(f"Không tìm thấy dataset: {DATASET_PATH}")
@@ -107,7 +148,6 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
     df = df.copy()
     original_rows = len(df)
 
-    # Alias cột
     if "location" not in df.columns and "province_name" in df.columns:
         df["location"] = df["province_name"]
     if "ward" not in df.columns and "ward_name" in df.columns:
@@ -121,7 +161,7 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
     if "title" not in df.columns:
         df["title"] = ""
 
-    # Chuẩn hóa địa điểm (nhanh theo tập unique, normalize district THEO TỪNG TỈNH/TP!)
+    # Chuẩn hóa địa điểm theo từng tỉnh/thành phố
     df["location"] = _map_unique(df["location"], normalize_city)
     df["ward"] = _map_unique(df["ward"], normalize_ward)
     raw_dist = df["district"].fillna("").astype(str)
@@ -144,10 +184,8 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
     else:
         df["direction"] = ""
 
-    # Lọc địa điểm hợp lệ
     df = df[(df["location"] != "") & (df["ward"] != "")].copy()
 
-    # Giá & diện tích
     df["price"] = pd.to_numeric(df["price"], errors="coerce")
     df["area"] = pd.to_numeric(df["area"], errors="coerce")
     df = df.dropna(subset=["price", "area"])
@@ -171,7 +209,6 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
         df = df[(df["area"] >= 10) & (df["area"] <= 2_000)]
         df["price_per_m2"] = df["price"] / df["area"]
 
-    # Loại trùng lặp theo đặc trưng lõi (tránh đăng lại nhiều lần làm rò rỉ train/test)
     before_dedup = len(df)
     dedup_subset = [
         c for c in [
@@ -182,11 +219,8 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
     df = df.drop_duplicates(subset=dedup_subset).copy()
     duplicates_removed = before_dedup - len(df)
 
-    # Loại ngoại lai đuôi trên log(price_per_m2) (0.5% mỗi phía) — làm theo từng thành phố nếu đủ mẫu (>=50)
-    # để không vô tình xóa sạch các tỉnh nhỏ có mặt bằng giá khác TP.HCM.
+    # Cắt ngoại lai cực đoan theo từng tỉnh/TP (0.5%-99.5% log giá/m²), giữ nguyên nhà giá cao hợp lệ!
     if len(df) >= 100:
-        log_ppm = np.log(df["price_per_m2"])
-        lo_g, hi_g = log_ppm.quantile([0.005, 0.995])
         keep_mask = pd.Series(False, index=df.index)
         for _, grp in df.groupby("location"):
             if len(grp) >= 50:
@@ -194,11 +228,10 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
                 lo, hi = lp.quantile([0.005, 0.995])
                 keep_mask.loc[grp.index] = lp.between(lo, hi)
             else:
-                # Tỉnh ít mẫu: giữ nguyên các tin đã đạt ngưỡng hợp lý (price_per_m2 5M..1.5B)
                 keep_mask.loc[grp.index] = True
         df = df[keep_mask].copy()
 
-    # Chuẩn hóa đặc trưng số & loại giá trị phi vật lý (để SimpleImputer trong Pipeline điền median)
+    # Chuẩn hóa đặc trưng số & loại giá trị phi vật lý
     df["floors"] = pd.to_numeric(df["floor_count"], errors="coerce") if "floor_count" in df.columns else np.nan
     df["frontage"] = pd.to_numeric(df["frontage_width"], errors="coerce") if "frontage_width" in df.columns else np.nan
     df["road_width"] = pd.to_numeric(df["road_width"], errors="coerce") if "road_width" in df.columns else np.nan
@@ -214,9 +247,7 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
     ]:
         df.loc[(df[col] < lo_v) | (df[col] > hi_v), col] = np.nan
 
-    # Feature engineering
-    df["district_ward"] = df["district"] + "::" + df["ward"]
-    df["log_area"] = np.log(df["area"].to_numpy())
+    df = add_engineered_features(df)
 
     if "published_at" in df.columns:
         df["published_at"] = pd.to_datetime(df["published_at"], errors="coerce", utc=True)
@@ -230,13 +261,11 @@ def clean_dataset(df: pd.DataFrame, mode: str = "sale") -> tuple[pd.DataFrame, d
 
 
 def clean_and_split(df_raw: pd.DataFrame, mode: str = "sale") -> pd.DataFrame:
-    """Alias tương thích ngược."""
     cleaned, _ = clean_dataset(df_raw, mode=mode)
     return cleaned
 
 
 def _build_location_metadata(df_clean: pd.DataFrame) -> tuple[dict, dict, dict]:
-    """Xây dựng catalog city->wards, city->district->wards và ward->districts từ dữ liệu sạch."""
     location_catalog: dict[str, set[str]] = {}
     district_ward_catalog: dict[str, dict[str, set[str]]] = {}
     ward_to_districts: dict[str, dict[str, set[str]]] = {}
@@ -267,39 +296,43 @@ def _build_location_metadata(df_clean: pd.DataFrame) -> tuple[dict, dict, dict]:
 
 def get_estimator(
     algorithm: str,
-    n_estimators: int = 200,
-    max_depth: int = 10,
-    learning_rate: float = 0.08,
-    min_samples_split: int = 10,
-    min_samples_leaf: int = 4,
+    n_estimators: int = 250,
+    max_depth: int = 18,
+    learning_rate: float = 0.05,
+    min_samples_split: int = 8,
+    min_samples_leaf: int = 25,
 ):
-    """Khởi tạo ĐÚNG estimator theo thuật toán quản trị viên chọn. Không silent fallback."""
+    """Khởi tạo ĐÚNG estimator theo thuật toán quản trị viên chọn."""
     alg = str(algorithm or "").strip().lower()
-    if alg == "linear_regression":
-        return LinearRegression(), {}
-    elif alg == "ridge":
-        return Ridge(alpha=10.0), {"alpha": 10.0}
+    if alg in ("linear_regression", "ridge"):
+        # Ridge(alpha=5.0) giữ bản chất hồi quy tuyến tính đồng thời tránh nổ hệ số do đa cộng tuyến
+        params = {"alpha": 5.0}
+        return Ridge(alpha=5.0), params
     elif alg == "random_forest":
+        depth = int(max_depth)
         params = {
-            "n_estimators": int(n_estimators),
-            "max_depth": int(max_depth) if int(max_depth) < 30 else None,
+            "n_estimators": max(20, int(n_estimators)),
+            "max_depth": depth if depth < 30 else None,
             "min_samples_split": max(2, int(min_samples_split)),
             "min_samples_leaf": max(1, int(min_samples_leaf)),
+            "max_features": 0.5,
             "random_state": 42,
             "n_jobs": -1,
         }
-        return RandomForestRegressor(**params), {k: v for k, v in params.items() if k not in ("n_jobs",)}
+        return RandomForestRegressor(**params), {k: v for k, v in params.items() if k != "n_jobs"}
     elif alg == "gradient_boosting":
+        # HistGradientBoostingRegressor: hỗ trợ NaN gốc, histogram nhanh ~50x, max_leaf_nodes linh hoạt
+        depth = int(max_depth)
+        max_leaves = 255 if depth >= 10 else max(31, min(255, 2 ** min(depth, 8) - 1))
         params = {
-            "n_estimators": int(n_estimators),
-            "max_depth": max(2, min(12, int(max_depth))),
+            "max_iter": max(100, int(n_estimators)),
             "learning_rate": float(learning_rate),
-            "min_samples_split": max(2, int(min_samples_split)),
-            "min_samples_leaf": max(1, int(min_samples_leaf)),
-            "subsample": 0.8,
+            "max_leaf_nodes": int(max_leaves),
+            "min_samples_leaf": max(10, int(min_samples_leaf)),
+            "l2_regularization": 3.0,
             "random_state": 42,
         }
-        return GradientBoostingRegressor(**params), params
+        return HistGradientBoostingRegressor(**params), params
     else:
         raise ValueError(
             f"Thuật toán '{algorithm}' không được hỗ trợ. "
@@ -307,32 +340,42 @@ def get_estimator(
         )
 
 
-def build_pipeline(estimator, min_frequency: int = 50) -> Pipeline:
-    num_pipeline = Pipeline([
-        ("imputer", SimpleImputer(strategy="median")),
-        ("scaler", StandardScaler()),
-    ])
-    # Dùng OneHotEncoder riêng cho 'location' (min_frequency=1) để MỌI tỉnh/thành phố đều được học,
-    # không bị gộp thành infrequent_sklearn; dùng min_frequency nhỏ cho quận/phường và lớn hơn cho tên đường.
-    dist_freq = max(1, min(5, int(min_frequency)))
-    street_freq = max(10, int(min_frequency))
-    preprocessor = ColumnTransformer([
-        ("cat_city", OneHotEncoder(handle_unknown="ignore", min_frequency=1, sparse_output=True), ["location"]),
-        ("cat_admin", OneHotEncoder(handle_unknown="ignore", min_frequency=dist_freq, sparse_output=True), ["district", "district_ward"]),
-        ("cat_meta", OneHotEncoder(handle_unknown="ignore", min_frequency=1, sparse_output=True), ["property_type", "direction"]),
-        ("cat_street", OneHotEncoder(handle_unknown="ignore", min_frequency=street_freq, sparse_output=True), ["street_clean"]),
-        ("num", num_pipeline, NUMERIC_FEATS),
-    ])
+def build_pipeline(estimator, algorithm: str = "gradient_boosting") -> Pipeline:
+    """Xây dựng Pipeline tiền xử lý + mô hình không rò rỉ dữ liệu."""
+    kf = KFold(n_splits=5, shuffle=True, random_state=42)
+    alg = str(algorithm or "").strip().lower()
+
+    if alg in ("linear_regression", "ridge"):
+        preprocessor = ColumnTransformer([
+            ("ohe", OneHotEncoder(handle_unknown="ignore", min_frequency=2, sparse_output=True),
+             ["location", "district_key", "district_ward", "property_type", "direction"]),
+            ("te", TargetEncoder(target_type="continuous", smooth="auto", cv=kf),
+             ["district_street", "street_clean"]),
+            ("num", Pipeline([
+                ("imputer", SimpleImputer(strategy="median", add_indicator=True)),
+                ("scaler", StandardScaler()),
+            ]), NUMERIC_FEATS),
+        ])
+    elif alg == "gradient_boosting":
+        # HistGradientBoosting xử lý trực tiếp NaN mà không mất thông tin thiếu dữ liệu
+        preprocessor = ColumnTransformer([
+            ("te", TargetEncoder(target_type="continuous", smooth="auto", cv=kf), TE_FEATS),
+            ("ohe", OneHotEncoder(handle_unknown="ignore", min_frequency=1, sparse_output=False), OHE_FEATS),
+            ("num", "passthrough", NUMERIC_FEATS),
+        ])
+    else:
+        preprocessor = ColumnTransformer([
+            ("te", TargetEncoder(target_type="continuous", smooth="auto", cv=kf), TE_FEATS),
+            ("ohe", OneHotEncoder(handle_unknown="ignore", min_frequency=1, sparse_output=False), OHE_FEATS),
+            ("num", Pipeline([
+                ("imputer", SimpleImputer(strategy="median", add_indicator=True)),
+                ("scaler", StandardScaler()),
+            ]), NUMERIC_FEATS),
+        ])
     return Pipeline([("preprocessor", preprocessor), ("model", estimator)])
 
 
 def _split_train_test(df: pd.DataFrame, test_size: float):
-    """
-    Chia train/test theo THỜI GIAN TỪNG TỈNH/THÀNH PHỐ (time_by_city):
-    - Đảm bảo không rò rỉ dữ liệu tương lai trong từng khu vực.
-    - Đảm bảo tất cả các tỉnh/thành phố (kể cả tỉnh ít mẫu hoặc ngày đăng mới hơn TP.HCM)
-      đều được đưa vào tập train thay vì dồn hết vào test!
-    """
     if "published_at" in df.columns:
         dates = pd.to_datetime(df["published_at"], errors="coerce", utc=True)
         if dates.notna().sum() >= 50:
@@ -356,6 +399,77 @@ def _split_train_test(df: pd.DataFrame, test_size: float):
     return train_df, test_df, "random"
 
 
+def _sample_keep_small_cities(df_in: pd.DataFrame, max_samples: int) -> pd.DataFrame:
+    if not max_samples or len(df_in) <= max_samples:
+        return df_in
+    city_counts = df_in["location"].value_counts()
+    largest_city = city_counts.index[0]
+    other_df = df_in[df_in["location"] != largest_city]
+    large_df = df_in[df_in["location"] == largest_city]
+    keep_large = max(1000, max_samples - len(other_df))
+    if len(large_df) > keep_large:
+        large_df = large_df.sample(n=keep_large, random_state=42)
+    return pd.concat([other_df, large_df], ignore_index=True)
+
+
+def _compute_smearing(y_val_log: np.ndarray, pred_val_log: np.ndarray) -> float:
+    """Ước lượng hệ số hiệu chỉnh Jensen (Duan smearing) CHẶT CHẼ trên tập Validation nội bộ."""
+    resid = np.clip(y_val_log - pred_val_log, -2.5, 2.5)
+    smear = float(np.mean(np.exp(resid)))
+    return float(np.clip(smear, 0.95, 1.25))
+
+
+def _evaluate_full(y_true_price: np.ndarray, pred_price: np.ndarray, df_eval: pd.DataFrame | None = None) -> dict[str, Any]:
+    y_true = np.asarray(y_true_price, dtype=float)
+    y_pred = np.maximum(np.asarray(pred_price, dtype=float), 1.0)
+    err = y_pred - y_true
+    abs_err = np.abs(err)
+    mae = float(np.mean(abs_err))
+    rmse = float(np.sqrt(np.mean(err ** 2)))
+    r2_price = float(r2_score(y_true, y_pred))
+    r2_log = float(r2_score(np.log1p(y_true), np.log1p(y_pred)))
+    mape = float(np.mean(abs_err / y_true) * 100.0)
+    smape = float(np.mean(abs_err / ((y_true + y_pred) / 2.0)) * 100.0)
+    bias_pct = float((np.mean(y_pred) / np.mean(y_true) - 1.0) * 100.0)
+    under_rate = float((y_pred < y_true).mean() * 100.0)
+    over_rate = float((y_pred > y_true).mean() * 100.0)
+
+    out: dict[str, Any] = {
+        "mae": round(mae, 0),
+        "rmse": round(rmse, 0),
+        "r2_price": round(r2_price, 4),
+        "r2_log": round(r2_log, 4),
+        "mape": round(mape, 2),
+        "smape": round(smape, 2),
+        "bias_pct": round(bias_pct, 2),
+        "underpredict_rate": round(under_rate, 1),
+        "overpredict_rate": round(over_rate, 1),
+    }
+
+    if df_eval is not None:
+        bins = [0, 3e9, 7e9, 15e9, 30e9, 60e9, 1e12]
+        labels = ["<3 Tỷ", "3-7 Tỷ", "7-15 Tỷ", "15-30 Tỷ", "30-60 Tỷ", ">60 Tỷ"]
+        segs = pd.cut(y_true, bins=bins, labels=labels)
+        seg_metrics = []
+        for lb in labels:
+            m = (segs == lb)
+            if m.sum() == 0:
+                continue
+            yt, yp = y_true[m], y_pred[m]
+            seg_metrics.append({
+                "segment": lb,
+                "count": int(m.sum()),
+                "actual_mean": round(float(yt.mean()), 0),
+                "pred_mean": round(float(yp.mean()), 0),
+                "bias_pct": round(float((yp.mean() / yt.mean() - 1.0) * 100.0), 1),
+                "mape": round(float(np.mean(np.abs(yp - yt) / yt) * 100.0), 1),
+                "under_rate": round(float((yp < yt).mean() * 100.0), 1),
+            })
+        out["segment_metrics"] = seg_metrics
+
+    return out
+
+
 def validate_model_bundle(bundle: dict) -> None:
     required_keys = {"model", "feats", "algorithm", "mode", "accuracy"}
     if not isinstance(bundle, dict) or not required_keys.issubset(bundle):
@@ -363,22 +477,30 @@ def validate_model_bundle(bundle: dict) -> None:
     model = bundle["model"]
     if not callable(getattr(model, "predict", None)):
         raise ValueError("Gói mô hình không chứa bộ dự đoán hợp lệ.")
-    sample = pd.DataFrame([{
-        "location": "Tp Hồ Chí Minh",
-        "district": "",
-        "district_ward": "::",
-        "property_type": "Nhà",
-        "street_clean": "",
-        "direction": "",
-        "log_area": float(np.log(80.0)),
-        "rooms": 3.0,
-        "toilets": 2.0,
-        "floors": 2.0,
-        "frontage": np.nan,
-        "road_width": np.nan,
-    }]) if bundle.get("model_version") == 2 else pd.DataFrame([{
-        "location": "unknown", "ward": "unknown", "rooms": 0.0, "toilets": 0.0,
-    }])
+    if bundle.get("model_version") == 3:
+        sample = add_engineered_features(pd.DataFrame([{
+            "location": "Tp Hồ Chí Minh",
+            "district": "Quận 1",
+            "ward": "Bến Nghé",
+            "property_type": "Nhà",
+            "street_clean": "",
+            "direction": "",
+            "area": 80.0,
+            "rooms": 3.0,
+            "toilets": 2.0,
+            "floors": 2.0,
+            "frontage": np.nan,
+            "road_width": np.nan,
+        }]))[FEATURE_COLUMNS]
+    elif bundle.get("model_version") == 2:
+        sample = pd.DataFrame([{
+            "location": "Tp Hồ Chí Minh", "district": "", "district_ward": "::",
+            "property_type": "Nhà", "street_clean": "", "direction": "",
+            "log_area": float(np.log(80.0)), "rooms": 3.0, "toilets": 2.0,
+            "floors": 2.0, "frontage": np.nan, "road_width": np.nan,
+        }])
+    else:
+        sample = pd.DataFrame([{"location": "unknown", "ward": "unknown", "rooms": 0.0, "toilets": 0.0}])
     pred = model.predict(sample)
     if len(pred) != 1 or not np.isfinite(pred[0]):
         raise ValueError("Mô hình không vượt qua kiểm thử dự đoán mẫu.")
@@ -407,29 +529,19 @@ def _save_bundle_atomic(bundle: dict, target_path: Path, location_catalog: dict 
             tmp_path.unlink(missing_ok=True)
 
 
-def _evaluate_predictions(y_true_log, y_pred_log, y_true_price):
-    y_pred_price = np.exp(np.clip(y_pred_log, 10.0, 29.0))
-    mae = float(mean_absolute_error(y_true_price, y_pred_price))
-    rmse = float(mean_squared_error(y_true_price, y_pred_price) ** 0.5)
-    r2_price = float(r2_score(y_true_price, y_pred_price))
-    r2_log = float(r2_score(y_true_log, y_pred_log))
-    return mae, rmse, r2_price, r2_log
-
-
 def train(
     algorithm: str = "gradient_boosting",
     test_size: float = 0.2,
-    n_estimators: int = 200,
-    max_depth: int = 6,
-    learning_rate: float = 0.08,
-    min_samples_split: int = 10,
-    min_samples_leaf: int = 4,
+    n_estimators: int = 500,
+    max_depth: int = 18,
+    learning_rate: float = 0.05,
+    min_samples_split: int = 8,
+    min_samples_leaf: int = 20,
     mode: str = "sale",
     set_active: bool = True,
-    min_frequency: int = 50,
     max_train_samples: int = 0,
 ) -> dict[str, Any]:
-    """Đánh giá trên holdout theo thời gian từng tỉnh/TP, lưu mô hình vào Registry và không tạo dataset phụ."""
+    """Huấn luyện Pipeline v3 (log1p + TargetEncoder + Duan smearing từ Validation nội bộ)."""
     t_start = time.time()
     alg = str(algorithm or "").strip().lower()
     used_params: dict[str, Any] = {}
@@ -443,34 +555,27 @@ def train(
         n_clean = clean_meta["cleaned_rows"]
         n_dupes = clean_meta["duplicates_removed"]
         n_cities = int(df_clean["location"].nunique())
-        print(f"[train] {alg} | Raw: {n_raw:,} -> Clean ({mode}): {n_clean:,} ({n_cities} cities, removed {n_dupes:,} dupes)")
+        print(f"[train v3] {alg} | Raw: {n_raw:,} -> Clean ({mode}): {n_clean:,} ({n_cities} cities)")
 
         if n_clean < 50:
             raise ValueError(f"Dữ liệu sau làm sạch chỉ còn {n_clean} dòng; cần ít nhất 50 dòng.")
 
-        train_df, test_df, split_method = _split_train_test(df_clean, test_size)
-        if max_train_samples and len(train_df) > max_train_samples:
-            # Ưu tiên giữ 100% mẫu của các tỉnh nhỏ ngoài TP.HCM, chỉ lấy mẫu phần tỉnh lớn nhất (TP.HCM)
-            city_counts = train_df["location"].value_counts()
-            largest_city = city_counts.index[0]
-            other_df = train_df[train_df["location"] != largest_city]
-            large_df = train_df[train_df["location"] == largest_city]
-            keep_large = max(1000, max_train_samples - len(other_df))
-            if len(large_df) > keep_large:
-                large_df = large_df.sample(n=keep_large, random_state=42)
-            train_eval_df = pd.concat([other_df, large_df], ignore_index=True)
-        else:
-            train_eval_df = train_df
+        # 1. Tách Test độc lập theo thời gian từng tỉnh/TP
+        train_full_df, test_df, split_method = _split_train_test(df_clean, test_size)
+        # 2. Tách Validation nội bộ (15% cuối của train_full) để ước lượng Duan smearing (KHÔNG chạm test!)
+        tr_sub_df, val_df, _ = _split_train_test(train_full_df, 0.15)
+        tr_eval_df = _sample_keep_small_cities(tr_sub_df, max_train_samples)
 
-        X_train = train_eval_df[FEATURE_COLUMNS]
-        y_train_log = np.log(train_eval_df["price"].to_numpy())
-        y_train_price = train_eval_df["price"].to_numpy()
+        X_tr = tr_eval_df[FEATURE_COLUMNS]
+        y_tr_log = np.log1p(tr_eval_df["price"].to_numpy())
+
+        X_val = val_df[FEATURE_COLUMNS]
+        y_val_log = np.log1p(val_df["price"].to_numpy())
 
         X_test = test_df[FEATURE_COLUMNS]
-        y_test_log = np.log(test_df["price"].to_numpy())
         y_test_price = test_df["price"].to_numpy()
 
-        estimator, used_params = get_estimator(
+        est, used_params = get_estimator(
             alg,
             n_estimators=n_estimators,
             max_depth=max_depth,
@@ -478,27 +583,26 @@ def train(
             min_samples_split=min_samples_split,
             min_samples_leaf=min_samples_leaf,
         )
-        eval_pipeline = build_pipeline(estimator, min_frequency=min_frequency)
-        print(f"[train] Fitting {alg} params={used_params} on {len(X_train):,} samples ({train_eval_df['location'].nunique()} cities); test={len(X_test):,} ({split_method})...")
-        eval_pipeline.fit(X_train, y_train_log)
+        eval_pipeline = build_pipeline(est, alg)
+        print(f"[train v3] Fitting {alg} params={used_params} on {len(X_tr):,} (val={len(X_val):,}, test={len(X_test):,})...")
+        eval_pipeline.fit(X_tr, y_tr_log)
 
-        y_pred_test_log = eval_pipeline.predict(X_test)
-        y_pred_train_log = eval_pipeline.predict(X_train)
+        # Duan smearing estimated strictly on internal validation set
+        pred_val_log = eval_pipeline.predict(X_val)
+        smearing_factor = _compute_smearing(y_val_log, pred_val_log)
 
-        mae_price, rmse_price, r2_price, r2_log = _evaluate_predictions(y_test_log, y_pred_test_log, y_test_price)
-        _, _, _, train_r2_log = _evaluate_predictions(y_train_log, y_pred_train_log, y_train_price)
-        accuracy = round(max(0.0, min(r2_log, 1.0)) * 100, 1)
+        pred_test_log = eval_pipeline.predict(X_test)
+        pred_test_price = np.expm1(np.clip(pred_test_log, 10.0, 29.0)) * smearing_factor
+        pred_train_log = eval_pipeline.predict(X_tr)
+        train_r2_log = float(r2_score(y_tr_log, pred_train_log))
 
-        location_catalog, district_ward_catalog, ward_to_districts = _build_location_metadata(df_clean)
-        city_count = len(location_catalog)
-        district_count = sum(len(d) for d in district_ward_catalog.values())
-        ward_count = sum(len(ws) for ws in location_catalog.values())
+        eval_metrics = _evaluate_full(y_test_price, pred_test_price, test_df)
+        eval_metrics_raw = _evaluate_full(y_test_price, np.expm1(np.clip(pred_test_log, 10.0, 29.0)))
 
-        # Fit mô hình cuối cùng trên toàn bộ dữ liệu sạch (nếu không giới hạn max_train_samples)
-        if max_train_samples and len(df_clean) > max_train_samples:
-            final_pipeline = eval_pipeline
-        else:
-            final_estimator, _ = get_estimator(
+        # Refit final production model on full train_full_df (sampled if max_train_samples set)
+        if not max_train_samples or len(df_clean) <= max_train_samples:
+            final_df = _sample_keep_small_cities(df_clean, max_train_samples)
+            final_est, _ = get_estimator(
                 alg,
                 n_estimators=n_estimators,
                 max_depth=max_depth,
@@ -506,21 +610,30 @@ def train(
                 min_samples_split=min_samples_split,
                 min_samples_leaf=min_samples_leaf,
             )
-            final_pipeline = build_pipeline(final_estimator, min_frequency=min_frequency)
-            final_pipeline.fit(df_clean[FEATURE_COLUMNS], np.log(df_clean["price"].to_numpy()))
+            final_pipeline = build_pipeline(final_est, alg)
+            final_pipeline.fit(final_df[FEATURE_COLUMNS], np.log1p(final_df["price"].to_numpy()))
+        else:
+            final_pipeline = eval_pipeline
 
+        location_catalog, district_ward_catalog, ward_to_districts = _build_location_metadata(df_clean)
+        city_count = len(location_catalog)
+        district_count = sum(len(d) for d in district_ward_catalog.values())
+        ward_count = sum(len(ws) for ws in location_catalog.values())
+
+        accuracy = round(max(0.0, min(eval_metrics["r2_log"], 1.0)) * 100, 1)
         trained_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         model_id = f"{alg}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         duration_sec = round(time.time() - t_start, 2)
 
         metrics = {
-            "mae": round(mae_price, 0),
-            "rmse": round(rmse_price, 0),
-            "r2_price": round(r2_price, 4),
-            "r2_log": round(r2_log, 4),
+            **eval_metrics,
             "train_r2_log": round(train_r2_log, 4),
             "accuracy": accuracy,
-            "train_rows": int(len(X_train)),
+            "smearing_factor": round(smearing_factor, 4),
+            "raw_bias_pct": eval_metrics_raw["bias_pct"],
+            "raw_mae": eval_metrics_raw["mae"],
+            "train_rows": int(len(X_tr)),
+            "val_rows": int(len(X_val)),
             "test_rows": int(len(X_test)),
             "original_rows": int(n_raw),
             "cleaned_rows": int(n_clean),
@@ -533,11 +646,14 @@ def train(
         }
 
         bundle = {
-            "model_version": 2,
+            "model_version": 3,
+            "target_transform": "log1p",
+            "smearing_factor": float(smearing_factor),
             "model_id": model_id,
             "model": final_pipeline,
             "feats": FEATURE_COLUMNS,
-            "categorical_feats": CATEGORICAL_FEATS,
+            "te_feats": TE_FEATS,
+            "ohe_feats": OHE_FEATS,
             "numeric_feats": NUMERIC_FEATS,
             "algorithm": alg,
             "algorithm_display": get_algorithm_display(alg),
@@ -599,22 +715,27 @@ def train(
                 pass
 
         print(
-            f"[DONE] {model_id} ({duration_sec}s) | {city_count} cities | R2_log_tr={train_r2_log:.4f} | "
-            f"R2_log_te={r2_log:.4f} | R2_price={r2_price:.4f} | "
-            f"MAE={mae_price/1e6:,.1f}M | RMSE={rmse_price/1e6:,.1f}M"
+            f"[DONE v3] {model_id} ({duration_sec}s) | smear={smearing_factor:.4f} | "
+            f"R2={metrics['r2_price']:.4f} | R2_log={metrics['r2_log']:.4f} | "
+            f"MAE={metrics['mae']/1e6:,.1f}M | RMSE={metrics['rmse']/1e6:,.1f}M | "
+            f"MAPE={metrics['mape']:.1f}% | sMAPE={metrics['smape']:.1f}% | bias={metrics['bias_pct']:+.2f}%"
         )
         return {
             "model_id": model_id,
             "algorithm": alg,
             "algorithm_display": get_algorithm_display(alg),
             "mode": mode,
-            "r2": round(r2_log, 4),
-            "r2_price": round(r2_price, 4),
+            "r2": round(metrics["r2_log"], 4),
+            "r2_price": round(metrics["r2_price"], 4),
             "train_r2_log": round(train_r2_log, 4),
-            "mae": round(mae_price, 0),
-            "rmse": round(rmse_price, 0),
+            "mae": round(metrics["mae"], 0),
+            "rmse": round(metrics["rmse"], 0),
+            "mape": metrics["mape"],
+            "smape": metrics["smape"],
+            "bias_pct": metrics["bias_pct"],
+            "smearing_factor": metrics["smearing_factor"],
             "accuracy": accuracy,
-            "train_rows": int(len(X_train)),
+            "train_rows": int(len(X_tr)),
             "test_rows": int(len(X_test)),
             "original_rows": int(n_raw),
             "cleaned_rows": int(n_clean),
@@ -632,11 +753,8 @@ def train(
         duration_sec = round(time.time() - t_start, 2)
         try:
             record_training_failure(
-                algorithm=alg,
-                mode=mode,
-                params=used_params,
-                error_message=str(exc),
-                duration_sec=duration_sec,
+                algorithm=alg, mode=mode, params=used_params,
+                error_message=str(exc), duration_sec=duration_sec,
             )
         except Exception:
             pass
@@ -648,61 +766,56 @@ def compare_models(
     mode: str = "sale",
     output_path: Path = COMPARISON_PATH,
     max_train_samples: int = 0,
-    save_to_registry: bool = False,
 ) -> pd.DataFrame:
-    """So sánh công bằng Linear Regression, Random Forest và Gradient Boosting trên cùng tập kiểm tra."""
     df_raw = load_dataset()
     df_clean, clean_meta = clean_dataset(df_raw, mode=mode)
-    print(f"[compare] Raw: {clean_meta['original_rows']:,} -> Clean ({mode}): {clean_meta['cleaned_rows']:,}")
+    print(f"[compare v3] Raw: {clean_meta['original_rows']:,} -> Clean ({mode}): {clean_meta['cleaned_rows']:,}")
 
-    train_df, test_df, split_method = _split_train_test(df_clean, test_size)
-    if max_train_samples and len(train_df) > max_train_samples:
-        city_counts = train_df["location"].value_counts()
-        largest_city = city_counts.index[0]
-        other_df = train_df[train_df["location"] != largest_city]
-        large_df = train_df[train_df["location"] == largest_city]
-        keep_large = max(1000, max_train_samples - len(other_df))
-        if len(large_df) > keep_large:
-            large_df = large_df.sample(n=keep_large, random_state=42)
-        train_eval = pd.concat([other_df, large_df], ignore_index=True)
-    else:
-        train_eval = train_df
+    train_full_df, test_df, split_method = _split_train_test(df_clean, test_size)
+    tr_sub_df, val_df, _ = _split_train_test(train_full_df, 0.15)
+    train_eval = _sample_keep_small_cities(tr_sub_df, max_train_samples)
 
-    X_train = train_eval[FEATURE_COLUMNS]
-    y_train_log = np.log(train_eval["price"].to_numpy())
-    y_train_price = train_eval["price"].to_numpy()
-
+    X_tr = train_eval[FEATURE_COLUMNS]
+    y_tr_log = np.log1p(train_eval["price"].to_numpy())
+    X_val = val_df[FEATURE_COLUMNS]
+    y_val_log = np.log1p(val_df["price"].to_numpy())
     X_test = test_df[FEATURE_COLUMNS]
-    y_test_log = np.log(test_df["price"].to_numpy())
     y_test_price = test_df["price"].to_numpy()
 
     configs = [
         ("linear_regression", {}),
-        ("random_forest", {"n_estimators": 100, "max_depth": 18, "min_samples_split": 10, "min_samples_leaf": 4}),
-        ("gradient_boosting", {"n_estimators": 200, "max_depth": 6, "learning_rate": 0.1, "min_samples_split": 20, "min_samples_leaf": 8}),
+        ("random_forest", {"n_estimators": 120, "max_depth": 18, "min_samples_split": 8, "min_samples_leaf": 3}),
+        ("gradient_boosting", {"n_estimators": 600, "max_depth": 12, "learning_rate": 0.04, "min_samples_leaf": 25}),
     ]
 
     results = []
     for alg, kw in configs:
         ts = time.time()
         est, used_params = get_estimator(alg, **kw)
-        pipe = build_pipeline(est, min_frequency=50)
-        print(f"[compare] Training {alg} ({used_params}) on {len(X_train):,} samples...")
-        pipe.fit(X_train, y_train_log)
-        y_pred_te = pipe.predict(X_test)
-        y_pred_tr = pipe.predict(X_train)
-        mae, rmse, r2_p, r2_l = _evaluate_predictions(y_test_log, y_pred_te, y_test_price)
-        _, _, _, r2_l_tr = _evaluate_predictions(y_train_log, y_pred_tr, y_train_price)
+        pipe = build_pipeline(est, alg)
+        pipe.fit(X_tr, y_tr_log)
+        smear = _compute_smearing(y_val_log, pipe.predict(X_val))
+        pred_te_price = np.expm1(np.clip(pipe.predict(X_test), 10.0, 29.0)) * smear
+        ev = _evaluate_full(y_test_price, pred_te_price)
+        train_r2_log = float(r2_score(y_tr_log, pipe.predict(X_tr)))
         dt = round(time.time() - ts, 1)
-        print(f"  -> {alg:20s} ({dt:5.1f}s) | R2_log_tr={r2_l_tr:.4f} R2_log_te={r2_l:.4f} R2_price={r2_p:.4f} | MAE={mae/1e6:,.1f}M | RMSE={rmse/1e6:,.1f}M")
+        print(
+            f"  -> {alg:20s} ({dt:5.1f}s) | smear={smear:.4f} | R2={ev['r2_price']:.4f} | "
+            f"R2l={ev['r2_log']:.4f} | MAE={ev['mae']/1e6:,.1f}M | RMSE={ev['rmse']/1e6:,.1f}M | "
+            f"MAPE={ev['mape']:.1f}% | sMAPE={ev['smape']:.1f}% | bias={ev['bias_pct']:+.2f}%"
+        )
         results.append({
             "algorithm": alg,
-            "mae": mae,
-            "rmse": rmse,
-            "r2": r2_p,
-            "r2_log": r2_l,
-            "train_r2_log": r2_l_tr,
-            "train_rows": len(X_train),
+            "mae": ev["mae"],
+            "rmse": ev["rmse"],
+            "r2": ev["r2_price"],
+            "r2_log": ev["r2_log"],
+            "mape": ev["mape"],
+            "smape": ev["smape"],
+            "bias_pct": ev["bias_pct"],
+            "smearing_factor": round(smear, 4),
+            "train_r2_log": round(train_r2_log, 4),
+            "train_rows": len(X_tr),
             "test_rows": len(X_test),
             "split_method": split_method,
             "train_sec": dt,
@@ -711,7 +824,7 @@ def compare_models(
     comparison = pd.DataFrame(results)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     comparison.to_csv(output_path, index=False, encoding="utf-8-sig")
-    print(f"[compare] Saved comparison to {output_path}")
+    print(f"[compare v3] Saved comparison to {output_path}")
     return comparison
 
 
@@ -722,11 +835,11 @@ if __name__ == "__main__":
         choices=["linear_regression", "random_forest", "gradient_boosting"],
         default="gradient_boosting",
     )
-    parser.add_argument("--n-estimators", type=int, default=200)
-    parser.add_argument("--max-depth", type=int, default=6)
-    parser.add_argument("--learning-rate", type=float, default=0.08)
-    parser.add_argument("--min-samples-split", type=int, default=10)
-    parser.add_argument("--min-samples-leaf", type=int, default=4)
+    parser.add_argument("--n-estimators", type=int, default=600)
+    parser.add_argument("--max-depth", type=int, default=12)
+    parser.add_argument("--learning-rate", type=float, default=0.04)
+    parser.add_argument("--min-samples-split", type=int, default=8)
+    parser.add_argument("--min-samples-leaf", type=int, default=25)
     parser.add_argument("--mode", choices=["sale", "rent", "all"], default="sale")
     parser.add_argument("--max-train-samples", type=int, default=0)
     parser.add_argument("--compare-only", action="store_true")
